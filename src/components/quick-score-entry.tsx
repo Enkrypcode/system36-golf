@@ -137,6 +137,7 @@ export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveSt
                 <small>{finished ? "Complete" : count ? "Incomplete" : "Not started"}</small>
               </span>
               {finished && <span className="quick-roster-gross"><b>{strokeTotals(row.player.scores).gross}</b><small>Gross</small></span>}
+              <span className="quick-roster-chevron" aria-hidden="true">›</span>
             </button>
           </li>;
         })}
@@ -157,45 +158,13 @@ export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveSt
       </header>
       {cursor && (!player || !totals ? <p className="quick-score-message" role="alert">This player is no longer available. Close Quick Entry to return to the roster.</p> : <>
         <div className="quick-score-body">
-          <div className="quick-score-input">
-            <div className="quick-score-controls">
-              <div className="quick-segmented" role="group" aria-label="Score input mode">
-                <button type="button" aria-pressed={mode === "golf"} onClick={() => chooseMode("golf")}>Golf Terms</button>
-                <button type="button" aria-pressed={mode === "numbers"} onClick={() => chooseMode("numbers")}>Numbers</button>
-              </div>
-              {rows.length > 1 && <select className="quick-player-select" aria-label="Switch player" value="" onChange={(event) => {
-                const selected = rows.find(({ player }) => player.id === event.target.value);
-                if (selected) selectPlayer(selected.player);
-              }}>
-                <option value="" disabled>Switch player</option>
-                {visibleRows.filter((row) => row.player.id !== player.id).map((row) => <option value={row.player.id} key={row.player.id}>{displayName(row)}</option>)}
-              </select>}
+          <div className="quick-hole-heading">
+            <button type="button" className="quick-hole-arrow" aria-label="Previous Hole" disabled={hole === 0} onClick={() => goToHole(hole - 1)}>‹</button>
+            <div aria-live="polite" aria-atomic="true">
+              <h3>HOLE {hole + 1}</h3>
+              <p>{par === null ? "PAR unavailable" : `PAR ${par}`}</p>
             </div>
-            <div className="quick-hole-heading">
-              <button type="button" className="quick-hole-arrow" aria-label="Previous Hole" disabled={hole === 0} onClick={() => goToHole(hole - 1)}>‹</button>
-              <div aria-live="polite" aria-atomic="true">
-                <h3>HOLE {hole + 1}</h3>
-                <p>{par === null ? "PAR unavailable" : `PAR ${par}`}</p>
-              </div>
-              <button type="button" className="quick-hole-arrow" aria-label="Next Hole" disabled={hole === 17} onClick={() => goToHole(hole + 1)}>›</button>
-            </div>
-            {unavailable && <p className="quick-score-message">PAR unavailable. Use Numbers mode.</p>}
-            <div className="quick-keypad" ref={keypadRef} role="group" aria-label={more ? "More scores" : "Score keypad"}
-              onPointerDownCapture={(event) => pointerCursors.current.set(event.pointerId, cursor)}
-              onPointerCancel={(event) => pointerCursors.current.delete(event.pointerId)}
-              onKeyDown={(event) => { if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault(); }}>
-              {more ? <>
-                {moreScoreOptions(mode, par).map(({ label, strokes }) =>
-                  <button type="button" key={label} onClick={(event) => tapScore(event, strokes)}>{label}</button>)}
-                <button type="button" className="quick-keypad-more" onClick={closeMore}>Back</button>
-              </> : <>
-                {keypadOptions(mode, par).map(({ label, strokes, tone }) =>
-                  <button type="button" key={label} data-tone={tone} disabled={strokes === null}
-                    onClick={(event) => { if (strokes !== null) tapScore(event, strokes); }}>{label}</button>)}
-                <button type="button" className="quick-keypad-more" ref={moreButtonRef} disabled={unavailable}
-                  aria-expanded={false} onClick={() => setMore(true)}>MORE</button>
-              </>}
-            </div>
+            <button type="button" className="quick-hole-arrow" aria-label="Next Hole" disabled={hole === 17} onClick={() => goToHole(hole + 1)}>›</button>
           </div>
           <div className="quick-score-review">
             <div className="quick-hole-progress" role="group" aria-label="Hole progress">
@@ -225,6 +194,36 @@ export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveSt
             {missingHole !== undefined && hole === 17 && previousScore !== null &&
               <button type="button" className="secondary-button quick-missing-hole" onClick={() => goToHole(missingHole)}>Go to first missing hole · H{missingHole + 1}</button>}
             {saveStatus === "failed" && <p className="quick-score-message" role="alert">Unable to save. <button type="button" onClick={onRetrySave}>Retry save</button></p>}
+          </div>
+          <div className="quick-score-controls">
+            <div className="quick-segmented" role="group" aria-label="Score input mode">
+              <button type="button" aria-pressed={mode === "golf"} onClick={() => chooseMode("golf")}>Golf Terms</button>
+              <button type="button" aria-pressed={mode === "numbers"} onClick={() => chooseMode("numbers")}>Numbers</button>
+            </div>
+            {rows.length > 1 && <select className="quick-player-select" aria-label="Switch player" value="" onChange={(event) => {
+              const selected = rows.find(({ player }) => player.id === event.target.value);
+              if (selected) selectPlayer(selected.player);
+            }}>
+              <option value="" disabled>Switch player</option>
+              {visibleRows.filter((row) => row.player.id !== player.id).map((row) => <option value={row.player.id} key={row.player.id}>{displayName(row)}</option>)}
+            </select>}
+          </div>
+          {unavailable && <p className="quick-score-message quick-par-message">PAR unavailable. Use Numbers mode.</p>}
+          <div className="quick-keypad" data-mode={mode} ref={keypadRef} role="group" aria-label={more ? "More scores" : "Score keypad"}
+            onPointerDownCapture={(event) => pointerCursors.current.set(event.pointerId, cursor)}
+            onPointerCancel={(event) => pointerCursors.current.delete(event.pointerId)}
+            onKeyDown={(event) => { if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault(); }}>
+            {more ? <>
+              {moreScoreOptions(mode, par).map(({ label, strokes }) =>
+                <button type="button" key={label} onClick={(event) => tapScore(event, strokes)}>{label}</button>)}
+              <button type="button" className="quick-keypad-more" onClick={closeMore}>Back</button>
+            </> : <>
+              {keypadOptions(mode, par).map(({ label, strokes, tone }) =>
+                <button type="button" key={label} data-tone={tone} disabled={strokes === null}
+                  onClick={(event) => { if (strokes !== null) tapScore(event, strokes); }}>{label}</button>)}
+              <button type="button" className="quick-keypad-more" ref={moreButtonRef} disabled={unavailable}
+                aria-expanded={false} onClick={() => setMore(true)}>MORE</button>
+            </>}
           </div>
         </div>
         <footer className="quick-score-footer">

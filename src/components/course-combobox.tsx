@@ -1,14 +1,14 @@
 "use client";
 
-import { useId, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { ScoringCourse } from "@/lib/course-catalog";
 import { filterCourses } from "@/lib/course-search";
 
-export function CourseCombobox({ courses, selectedCourse, onSelect }: { courses: ScoringCourse[]; selectedCourse?: ScoringCourse; onSelect: (course: ScoringCourse) => void }) {
+export function CourseCombobox({ roundId, courses, selectedCourse, onSelect }: { roundId: number; courses: ScoringCourse[]; selectedCourse?: ScoringCourse; onSelect: (course: ScoringCourse) => void }) {
   const [query, setQuery] = useState(selectedCourse?.name ?? "");
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
-  const resultsId = useId();
+  const resultsId = `round-${roundId}-course-results`;
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const results = useMemo(() => filterCourses(courses, query), [courses, query]);
   const selectCourse = (course: ScoringCourse) => { setQuery(course.name); setOpen(false); setActiveIndex(0); onSelect(course); };

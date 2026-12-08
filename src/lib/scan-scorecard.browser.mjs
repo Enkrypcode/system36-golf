@@ -227,13 +227,18 @@ try {
     assert.match(await evaluate(`${find(".scan-verification strong")}.textContent`), /Relative to PAR/);
     for (const [width, height] of [[390, 844], [820, 1180], [1180, 820]]) {
       await command("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: true });
+      await command("Emulation.setTouchEmulationEnabled", { enabled: true });
       assert.equal(await evaluate(`Math.abs(${find(modal)}.scrollWidth - ${find(modal)}.clientWidth) <= 1`), true, width + " viewport has no horizontal overflow");
+      assert.deepEqual(await evaluate(`[...document.querySelectorAll(".scan-review-layout input, .scan-review-layout select, .scan-review-options select")]
+        .filter(field => field.getClientRects().length && parseFloat(getComputedStyle(field).fontSize) < 16)
+        .map(field => field.getAttribute("aria-label") || field.tagName)`), [], "Smart Scan review inputs use at least 16px");
       if (width === 390 && process.env.SCAN_SCREENSHOT) {
         const { data } = await command("Page.captureScreenshot", { format: "png" });
         await writeFile(process.env.SCAN_SCREENSHOT, Buffer.from(data, "base64"));
       }
     }
     await command("Emulation.clearDeviceMetricsOverride");
+    await command("Emulation.setTouchEmulationEnabled", { enabled: false });
     await click('[aria-label="Close Smart Scan"]');
     assert.equal(await evaluate(`${saved}.tournamentScores[1][0].name`), "");
     console.log("Relative printed fixture:", (18 - needsSignCorrection.length) + "/18 raw scores before correction. Signed and zero values, PAR conversion, format detection, cancellation and mobile widths passed.");

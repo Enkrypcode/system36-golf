@@ -39,7 +39,10 @@ const profile = await mkdtemp(path.join(workspace, "quick-score-browser-"));
 assert.equal(path.dirname(profile), workspace);
 const port = 30000 + Math.floor(Math.random() * 10000);
 const base = "http://127.0.0.1:" + port;
-const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-p", String(port)], { stdio: ["ignore", "ignore", "pipe"] });
+const adminPassword = "responsive-browser-check";
+const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(port)], {
+  env: { ...process.env, GOLF_SCORING_ADMIN_PASSWORD: adminPassword }, stdio: ["ignore", "ignore", "pipe"],
+});
 let serverError = "";
 server.stderr.on("data", (chunk) => { serverError += chunk; });
 let chrome;
@@ -67,9 +70,13 @@ try {
   let serial = 0;
   const pending = new Map();
   const pageErrors = [];
+  const consoleErrors = [];
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     if (message.method === "Runtime.exceptionThrown") pageErrors.push(message.params.exceptionDetails);
+    if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") {
+      consoleErrors.push(message.params.args.map(({ value, description }) => value ?? description).join(" "));
+    }
     const command = pending.get(message.id);
     if (!command) return;
     pending.delete(message.id);
@@ -122,12 +129,93 @@ try {
   await call("Runtime.enable");
   await call("Page.enable");
 
+  const sizes = [[375, 667], [390, 844], [393, 852], [430, 932], [844, 390], [820, 1180], [1180, 820], [1440, 900]];
+  const resize = async (width, height, mobile = true) => {
+    await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+    await call("Emulation.setTouchEmulationEnabled", { enabled: mobile });
+  };
+  const snapshot = async (name, full = false) => {
+    if (!process.env.QUICK_SCORE_SCREENSHOTS) return;
+    const { cssContentSize } = await call("Page.getLayoutMetrics");
+    const capture = full ? { captureBeyondViewport: true, clip: { ...cssContentSize, scale: 1 } } : {};
+    const { data } = await call("Page.captureScreenshot", { format: "png", ...capture });
+    await writeFile(path.join(process.env.QUICK_SCORE_SCREENSHOTS, name + ".png"), Buffer.from(data, "base64"));
+  };
+  const visibleFonts = () => evaluate(`[...document.querySelectorAll('input:not([type="hidden"], [type="file"]), select, textarea')]
+    .filter(field => field.getClientRects().length)
+    .map(field => [field.getAttribute("aria-label") || field.placeholder || field.tagName, parseFloat(getComputedStyle(field).fontSize)])`);
+  const assertNoPageOverflow = async (label) => {
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, label + " has no page overflow");
+  };
+
+  await resize(390, 844);
+  await call("Page.navigate", { url: base });
+  await wait("document.querySelector('.round-setup input') && !document.querySelector('.welcome-splash')");
+  for (const [width, height] of sizes) {
+    await resize(width, height, width !== 1440);
+    await assertNoPageOverflow("Setup at " + width);
+    if (width !== 1440) assert.deepEqual((await visibleFonts()).filter(([, size]) => size < 16), []);
+    if (width < 500) {
+      assert.equal(await evaluate("getComputedStyle(document.querySelector('.round-setup')).gridTemplateColumns.split(' ').length"), 1);
+      await evaluate("document.querySelector('.round-setup input').focus()");
+      assert.equal(await evaluate("visualViewport.scale"), 1);
+      assert.equal(await evaluate("document.activeElement.getBoundingClientRect().bottom <= visualViewport.height + visualViewport.offsetTop"), true);
+    }
+  }
+  await resize(390, 844);
+  await evaluate("document.activeElement.blur(); window.scrollTo(0, 0)");
+  await snapshot("after-setup", true);
+  await click(".mobile-header-menu");
+  await click(".admin-mode-button");
+  await wait("document.querySelector('.admin-dialog input')");
+  assert.deepEqual((await visibleFonts()).filter(([, size]) => size < 16), []);
+  await field('.admin-dialog input[type="password"]', adminPassword);
+  await press(".admin-dialog", "Unlock");
+  await wait("document.querySelector('.load-data-button')");
+  const handicap = { ...state(2), name: "Mobile handicap controls", scoringSystem: "handicap",
+    jackpot: { enabled: true, mode: "blind-hole", locked: false, revealed: false, blindHoles: [] },
+  };
+  await restore(handicap);
+  for (const [width, height] of [[375, 667], [820, 1180], [1180, 820]]) {
+    await resize(width, height);
+    assert.ok(await evaluate('Boolean(document.querySelector(".handicap-cell input") && document.querySelector(".jackpot-target-cell input"))'));
+    assert.deepEqual((await visibleFonts()).filter(([, size]) => size < 16), []);
+    await assertNoPageOverflow("Handicap and targets at " + width);
+  }
+
   const twelve = state(12);
-  await restore(twelve, true);
+  await restore(twelve);
   await wait("!document.querySelector('.welcome-splash')");
   assert.equal(await evaluate('document.querySelectorAll(".score-table tbody tr").length'), 12, "Table is the initial view");
+  for (const [width, height] of sizes) {
+    await resize(width, height, width !== 1440);
+    await assertNoPageOverflow("Table at " + width);
+    if (width !== 1440) assert.deepEqual((await visibleFonts()).filter(([, size]) => size < 16), []);
+  }
+  await resize(390, 844);
+  await wait("document.querySelector('.scan-open')");
+  await evaluate("window.scrollTo(0, 0)");
+  await snapshot("after-table");
+  const table = ".simple-score-table-wrap";
+  assert.ok(await evaluate("document.querySelector('.score-table .column-row .sticky-player').getBoundingClientRect().width < 145"));
+  assert.ok(await evaluate(`(() => { const table = ${element(table)}; table.scrollLeft = 600; return table.scrollLeft; })()`));
+  await click(".score-mobile-filter");
+  await field('[aria-label="Filter by pairing"]', "1A");
+  assert.match(await evaluate("document.querySelector('.score-mobile-filter').textContent"), /1A/);
+  await field('[aria-label="Filter by pairing"]', "");
+  await click(".score-mobile-actions");
+  assert.deepEqual((await visibleFonts()).filter(([, size]) => size < 16), []);
+  await click(".score-export-button");
+  assert.equal(await evaluate("document.querySelectorAll('.score-export-options button').length"), 4);
   await press(".score-view-controls", "Quick Entry");
+  assert.ok(await evaluate("document.querySelector('.score-view-controls .scan-open').getClientRects().length"));
+  await evaluate("window.scrollTo(0, 0)");
+  await snapshot("after-roster");
   await open();
+  await snapshot("after-golf");
+  await press(card + " .quick-score-controls", "Numbers");
+  await snapshot("after-numbers");
+  await press(card + " .quick-score-controls", "Golf Terms");
   assert.equal(await activeHole(), 1);
   assert.deepEqual(await evaluate(`[...document.querySelectorAll(${literal(keypad + " button")})].map(b => b.textContent)`),
     ["EAGLE", "BIRDIE", "PAR", "BOGEY", "DOUBLE", "TRIPLE", "QUAD", "+5", "MORE"]);
@@ -324,6 +412,16 @@ try {
   assert.equal(await activeHole(), 3, "reloading immediately flushes the pending score");
   assert.equal(await scoreAt(2), "9");
   assert.deepEqual(pageErrors, []);
+  assert.deepEqual(consoleErrors.filter((error) => /hydration|didn't match/i.test(error)), []);
+  if (process.env.QUICK_SCORE_DEV_CHECK === "1") {
+    await resize(390, 844);
+    const beforeDev = consoleErrors.length;
+    await call("Page.navigate", { url: "http://127.0.0.1:3000" });
+    await wait("document.querySelector('.round-setup input')");
+    await sleep(1100);
+    assert.deepEqual(consoleErrors.slice(beforeDev).filter((error) => /hydration|didn't match/i.test(error)), []);
+    console.log("Clean Chromium development session reported no hydration mismatch");
+  }
   console.log("Missing PAR, save failure and retry, and persisted input mode passed");
 } catch (error) {
   if (serverError) console.error(serverError.trim().slice(-1000));

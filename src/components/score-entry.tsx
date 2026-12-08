@@ -67,6 +67,7 @@ type Props = {
 export function ScoreEntry({ tournamentName, rounds, courses, savedScores, scoringSystem, tournamentFormat, jackpotEnabled, jackpotMode, jackpotBlindHoles, jackpotRevealed, onScoresChange, onHandicapChange, onBack, onContinue, pairingGroups, onPairingGroupsChange, saveStatus, onRetrySave, smartScanEnabled, onAdminExpired }: Props) {
   const [roundId, setRoundId] = useState(rounds[0].id);
   const [view, setView] = useState(initialView);
+  const [mobilePanel, setMobilePanel] = useState<"filters" | "actions" | null>(null);
   const [incompleteByRound, setIncompleteByRound] = useState<Record<number, boolean>>({});
   const [scanBinding, setScanBinding] = useState<{ roundId: number; courseId: number | null } | null>(null);
   const [scanHistory, setScanHistory] = useState<{ roundId: number; undo: ScanUndo }[]>([]);
@@ -321,8 +322,13 @@ export function ScoreEntry({ tournamentName, rounds, courses, savedScores, scori
     setPendingFocusPlayerId(id);
     setShowAddPlayerDialog(false);
   };
+  const toggleMobilePanel = (panel: "filters" | "actions") => {
+    setMobilePanel((open) => open === panel ? null : panel);
+    setExportMenuOpen(false);
+  };
   const chooseView = (next: ScoreEntryView) => {
     setView(next);
+    setMobilePanel(null);
     setExportMenuOpen(false);
     closeRowMenu();
     try { window.localStorage.setItem(viewPreferenceKey, next); } catch { /* Keep the preference for this visit. */ }
@@ -377,7 +383,7 @@ export function ScoreEntry({ tournamentName, rounds, courses, savedScores, scori
       onPairingGroupsChange(activeRound.id, draft.codes);
       setPairingFilterByRound((current) => ({ ...current, [activeRound.id]: "" }));
     }} />}
-    <div className="round-tabs">{rounds.map((round, index) => <button className={round.id === activeRound.id ? "active" : ""} key={round.id} onClick={() => { setRoundId(round.id); setScanBinding(null); closeRowMenu(); setScoreClipboardError(null); }}>Round {index + 1} — {courses.get(round.courseId ?? -1)?.name ?? "Course unavailable"}</button>)}</div>
+    <div className="round-tabs">{rounds.map((round, index) => <button className={round.id === activeRound.id ? "active" : ""} key={round.id} onClick={() => { setRoundId(round.id); setMobilePanel(null); setScanBinding(null); closeRowMenu(); setScoreClipboardError(null); }}>Round {index + 1} — {courses.get(round.courseId ?? -1)?.name ?? "Course unavailable"}</button>)}</div>
     <div className="score-view-controls">
       <div className="quick-segmented" role="group" aria-label="Score Entry view">
         <button type="button" aria-pressed={!quickView} onClick={() => chooseView("table")}>Table View</button>
@@ -386,12 +392,29 @@ export function ScoreEntry({ tournamentName, rounds, courses, savedScores, scori
       {quickView && scanAction}
       {manualJackpot && quickView && <button type="button" className="secondary-button" onClick={() => chooseView("table")}>Manual Jackpot</button>}
     </div>
-    <div className={quickView ? "score-toolbar quick-score-toolbar" : "score-toolbar"}><label className="player-search"><input type="search" value={searchQuery} onChange={(event) => setSearchByRound((current) => ({ ...current, [activeRound.id]: event.target.value }))} placeholder="Search player..." aria-label="Search player" />{searchQuery && <button type="button" aria-label="Clear player search" onClick={() => setSearchByRound((current) => ({ ...current, [activeRound.id]: "" }))}>×</button>}</label><label className="pairing-filter"><span>Pairing:</span><select value={pairingFilter} onChange={(event) => setPairingFilterByRound((current) => ({ ...current, [activeRound.id]: event.target.value }))} aria-label="Filter by pairing"><option value="">All Pairings</option>{pairingOptions.map((pairing) => <option key={pairing} value={pairing}>{pairing}</option>)}</select></label>{quickView ? (
-      <div className="quick-segmented" role="group" aria-label="Scorecard filter">
+    <div className={quickView ? "score-toolbar quick-score-toolbar" : "score-toolbar"} data-panel={mobilePanel}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && mobilePanel && !exportMenuOpen) {
+          const trigger = event.currentTarget.querySelector<HTMLButtonElement>('[data-toolbar-panel="' + mobilePanel + '"]');
+          setMobilePanel(null);
+          trigger?.focus();
+        }
+      }}>
+      <div className="player-search"><input type="search" value={searchQuery} onChange={(event) => setSearchByRound((current) => ({ ...current, [activeRound.id]: event.target.value }))} placeholder="Search player..." aria-label="Search player" />{searchQuery && <button type="button" aria-label="Clear player search" onClick={() => setSearchByRound((current) => ({ ...current, [activeRound.id]: "" }))}>×</button>}</div>
+      <button className="score-mobile-filter secondary-button" type="button" data-toolbar-panel="filters" aria-expanded={mobilePanel === "filters"} aria-controls="score-filters"
+        onClick={() => toggleMobilePanel("filters")}>Filter <span>· {pairingFilter || "All pairings"}</span></button>
+      <button className="score-mobile-actions secondary-button" type="button" data-toolbar-panel="actions" aria-expanded={mobilePanel === "actions"} aria-controls="score-actions score-export-actions"
+        onClick={() => toggleMobilePanel("actions")}>Actions</button>
+      <div id="score-filters" className="score-filter-options"><label className="pairing-filter"><span>Pairing:</span><select value={pairingFilter} onChange={(event) => setPairingFilterByRound((current) => ({ ...current, [activeRound.id]: event.target.value }))} aria-label="Filter by pairing"><option value="">All Pairings</option>{pairingOptions.map((pairing) => <option key={pairing} value={pairing}>{pairing}</option>)}</select></label></div>
+      {quickView && <div className="quick-segmented" role="group" aria-label="Scorecard filter">
         <button type="button" aria-pressed={!incompleteOnly} onClick={() => setIncompleteByRound((current) => ({ ...current, [activeRound.id]: false }))}>All Players</button>
         <button type="button" aria-pressed={incompleteOnly} onClick={() => setIncompleteByRound((current) => ({ ...current, [activeRound.id]: true }))}>Incomplete Players</button>
-      </div>
-    ) : <><button className="secondary-button pairing-builder-open" type="button" onClick={() => setShowPairingBuilder(true)}>Pairing Builder</button><div className="score-sort-controls" aria-label="Sort score entry"><span>Sort:</span>{(["original", "pairing", ...(flightColumnVisible ? ["flight" as const] : []), "hcp", "gross", "nett"] as SortKey[]).map((key) => { const label = key === "original" ? "Original" : key === "pairing" ? "Pairing" : key === "flight" ? "Flight" : key === "hcp" ? handicapMode ? "Handicap" : "HCP 36" : key[0].toUpperCase() + key.slice(1); const selected = activeSort.key === key; return <button type="button" className={selected ? "active" : ""} key={key} onClick={() => chooseSort(key)}>{label}{selected && key !== "original" ? activeSort.direction === "asc" ? " ↑" : " ↓" : ""}</button>; })}</div><input ref={scoreImportInputRef} className="score-import-input" type="file" accept=".xlsx,.xls,.csv" aria-label="Choose score import file" onChange={chooseScoreImportFile} /><label className="score-import-mode"><span>Import mode</span><select value={scoreImportMode} onChange={(event) => setScoreImportMode(event.target.value as ScoreImportMode)} aria-label="Score import mode"><option value="players-only">Players Only</option><option value="players-scores">Players + Scores</option><option value="full-roster-scores">Full Roster + Scores</option></select><span className="score-import-help" title={scoreImportModeDescription[scoreImportMode]} aria-label={scoreImportModeDescription[scoreImportMode]} tabIndex={0}>ⓘ</span></label><button className="secondary-button score-import-button" type="button" onClick={() => scoreImportInputRef.current?.click()}>Import File</button>{scanAction}<div className="score-export-menu" ref={exportMenuRef}><button className="secondary-button score-export-button" type="button" aria-haspopup="menu" aria-expanded={exportMenuOpen} onClick={() => setExportMenuOpen((open) => !open)}>Export <span aria-hidden="true">▾</span></button>{exportMenuOpen && <div className="score-export-options" role="menu"><button type="button" role="menuitem" onClick={() => { exportScoresCsv(); setExportMenuOpen(false); }}>Export Scores</button><button type="button" role="menuitem" onClick={() => { exportGrossCsv(); setExportMenuOpen(false); }}>Export Gross</button><button type="button" role="menuitem" disabled={!hasCoursePars && !handicapMode} onClick={() => { exportResultsCsv(); setExportMenuOpen(false); }}>Export Results</button><button type="button" role="menuitem" onClick={() => { exportFullCsv(); setExportMenuOpen(false); }}>Full Export</button></div>}</div></>}</div>
+      </div>}
+      <div id="score-actions" className="score-action-options" data-quick={quickView}><button className="secondary-button pairing-builder-open" type="button" onClick={() => setShowPairingBuilder(true)}>Pairing Builder</button><div className="score-sort-controls" aria-label="Sort score entry"><span>Sort:</span>{(["original", "pairing", ...(flightColumnVisible ? ["flight" as const] : []), "hcp", "gross", "nett"] as SortKey[]).map((key) => { const label = key === "original" ? "Original" : key === "pairing" ? "Pairing" : key === "flight" ? "Flight" : key === "hcp" ? handicapMode ? "Handicap" : "HCP 36" : key[0].toUpperCase() + key.slice(1); const selected = activeSort.key === key; return <button type="button" className={selected ? "active" : ""} key={key} onClick={() => chooseSort(key)}>{label}{selected && key !== "original" ? activeSort.direction === "asc" ? " ↑" : " ↓" : ""}</button>; })}</div><input ref={scoreImportInputRef} className="score-import-input" type="file" accept=".xlsx,.xls,.csv" aria-label="Choose score import file" onChange={chooseScoreImportFile} /><label className="score-import-mode"><span>Import mode</span><select value={scoreImportMode} onChange={(event) => setScoreImportMode(event.target.value as ScoreImportMode)} aria-label="Score import mode"><option value="players-only">Players Only</option><option value="players-scores">Players + Scores</option><option value="full-roster-scores">Full Roster + Scores</option></select><span className="score-import-help" title={scoreImportModeDescription[scoreImportMode]} aria-label={scoreImportModeDescription[scoreImportMode]} tabIndex={0}>ⓘ</span></label><button className="secondary-button score-import-button" type="button" onClick={() => scoreImportInputRef.current?.click()}>Import File</button></div>
+      {!quickView && scanAction}
+      <div id="score-export-actions" className="score-action-options score-export-actions" data-quick={quickView}><div className="score-export-menu" ref={exportMenuRef}><button className="secondary-button score-export-button" type="button" aria-haspopup="menu" aria-expanded={exportMenuOpen} onClick={() => setExportMenuOpen((open) => !open)}>Export <span aria-hidden="true">▾</span></button>{exportMenuOpen && <div className="score-export-options" role="menu"><button type="button" role="menuitem" onClick={() => { exportScoresCsv(); setExportMenuOpen(false); }}>Export Scores</button><button type="button" role="menuitem" onClick={() => { exportGrossCsv(); setExportMenuOpen(false); }}>Export Gross</button><button type="button" role="menuitem" disabled={!hasCoursePars && !handicapMode} onClick={() => { exportResultsCsv(); setExportMenuOpen(false); }}>Export Results</button><button type="button" role="menuitem" onClick={() => { exportFullCsv(); setExportMenuOpen(false); }}>Full Export</button></div>}</div></div>
+    </div>
+    {!quickView && <p className="mobile-table-hint">Swipe the table to reach more holes.</p>}
     {smartScanEnabled && scanIsBound && <SmartScorecardScan
       courseName={course?.name ?? ""}
       courseNames={[...courses.values()].map((item) => item.name)}
@@ -410,7 +433,7 @@ export function ScoreEntry({ tournamentName, rounds, courses, savedScores, scori
         rows={visiblePlayers}
         incompleteOnly={incompleteOnly}
         pars={pars}
-        roundLabel={rounds.length > 1 ? `Round ${activeRoundNumber()}` : undefined}
+        roundLabel={`Round ${activeRoundNumber()}`}
         saveStatus={scoresByRound === savedScores ? saveStatus : "saving"}
         onRetrySave={onRetrySave}
         onWriteScore={changeHoleScore}
@@ -424,6 +447,6 @@ export function ScoreEntry({ tournamentName, rounds, courses, savedScores, scori
     })()}
     {pendingRemoval && <div className="reset-backdrop" role="presentation"><section className="reset-dialog player-remove-dialog" role="dialog" aria-modal="true" aria-labelledby="remove-player-title"><h2 id="remove-player-title">Remove {pendingRemoval.name || "this player"} {pendingRemoval.scope === "round" ? "from this round" : "from tournament"}?</h2><p>{pendingRemoval.scope === "round" ? `This removes the player only from Round ${rounds.findIndex((round) => round.id === activeRound.id) + 1}.` : "This removes the player and all of their scorecards from every round in this tournament."}</p>{pendingRemoval.hasScores && <p className="player-remove-warning">This player already has scoring data. Removing them will delete this scorecard.</p>}<div><button className="secondary-button" type="button" onClick={() => setPendingRemoval(null)}>Cancel</button><button className="reset-confirm-button" type="button" onClick={confirmPlayerRemoval}>Remove</button></div></section></div>}
     {showAddPlayerDialog && <div className="reset-backdrop" role="presentation"><section className="reset-dialog player-add-dialog" role="dialog" aria-modal="true" aria-labelledby="add-player-title"><h2 id="add-player-title">Add player</h2><p>Choose whether the new blank player participates only in this round or in every tournament round.</p><div><button className="secondary-button" type="button" onClick={() => setShowAddPlayerDialog(false)}>Cancel</button><button className="secondary-button" type="button" onClick={() => addPlayer("round")}>Add to this round</button><button className="primary-button" type="button" onClick={() => addPlayer("tournament")}>Add to tournament</button></div></section></div>}
-    {(scoreImportPreview || scoreImportError) && <ScoreImportDialog preview={scoreImportPreview} error={scoreImportError} filename={scoreImportFilename} description={scoreImportModeDescription[scoreImportMode]} onClose={closeScoreImport} onConfirm={confirmScoreImport} />}    {lastRemoval && <div className="player-removal-toast" role="status"><span>{lastRemoval.label} removed</span><button type="button" onClick={undoPlayerRemoval}>Undo</button></div>}    <footer className="score-footer"><div className="score-footer-roster"><span>{players.length} players · {hasCoursePars ? `Par ${pars.reduce((total, par) => total + par, 0)}` : "PAR unavailable"}</span><button className="secondary-button add-player-button" type="button" onClick={() => rounds.length === 1 ? addPlayer("round") : setShowAddPlayerDialog(true)}>+ Add Player</button></div><button className="primary-button" onClick={() => onContinue(scoresByRound)}>Continue to Winners →</button></footer>
+    {(scoreImportPreview || scoreImportError) && <ScoreImportDialog preview={scoreImportPreview} error={scoreImportError} filename={scoreImportFilename} description={scoreImportModeDescription[scoreImportMode]} onClose={closeScoreImport} onConfirm={confirmScoreImport} />}    {lastRemoval && <div className="player-removal-toast" role="status"><span>{lastRemoval.label} removed</span><button type="button" onClick={undoPlayerRemoval}>Undo</button></div>}    <footer className="score-footer"><div className="score-footer-roster"><span>{players.length} {players.length === 1 ? "player" : "players"} · {hasCoursePars ? `Par ${pars.reduce((total, par) => total + par, 0)}` : "PAR unavailable"}</span><button className="secondary-button add-player-button" type="button" onClick={() => rounds.length === 1 ? addPlayer("round") : setShowAddPlayerDialog(true)}>+ Add Player</button></div><button className="primary-button" onClick={() => onContinue(scoresByRound)}>Continue to Winners →</button></footer>
   </section>;
 }
