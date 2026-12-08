@@ -7,4 +7,5 @@ out/
 .turbo/
 .cache/
 coverage/
+/public/scorecard-ocr/
 *.log

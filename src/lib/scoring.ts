@@ -6,7 +6,8 @@ export type Player = {
   /** Manually entered tournament/playing handicap, used only in Handicap mode. */
   handicap?: number;
   /** Explicit competition Flight for PSGC or WHS. Independent of pairing and handicap. */
-  awardCategory?: AwardCategory;
+  awardCategory?: AwardCategory | string;
+  whsFlightId?: string;
   /** Reference and event-only metadata from a WHS Play Setup roster. */
   sourcePlayerId?: string;
   tee?: string;
@@ -29,6 +30,10 @@ export type NettTieBreakMethod = "lower-handicap" | "countback";
 export type AwardMode = "gross-nett" | "nett-only";
 export type AwardCategory = "A" | "B" | "C" | "D" | "SS";
 
+export const MAX_HOLE_SCORE = 15;
+export const isHoleScore = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_HOLE_SCORE;
+
 export const frontPar = (pars: number[]) => pars.slice(0, 9).reduce((total: number, par: number) => total + par, 0);
 export const backPar = (pars: number[]) => pars.slice(9, 18).reduce((total: number, par: number) => total + par, 0);
 export const totalPar = (pars: number[]) => frontPar(pars) + backPar(pars);
@@ -42,11 +47,15 @@ export function pointForScore(score: number | null, par: number) {
 }
 
 
-export function scoreSummary(scores: Array<number | null>, pars: number[]) {
+export function strokeTotals(scores: Array<number | null>) {
   const sum = (slice: Array<number | null>) => slice.reduce((total: number, value: number | null) => total + (value ?? 0), 0);
   const front = sum(scores.slice(0, 9));
   const back = sum(scores.slice(9, 18));
-  const gross = front + back;
+  return { front, back, gross: front + back };
+}
+
+export function scoreSummary(scores: Array<number | null>, pars: number[]) {
+  const { front, back, gross } = strokeTotals(scores);
   const points = scores.reduce((total: number, score: number | null, index: number) => total + pointForScore(score, pars[index]), 0);
   const system36Handicap = 36 - points;
   return { front, back, gross, points, system36Handicap, nett: gross - system36Handicap };
@@ -54,9 +63,6 @@ export function scoreSummary(scores: Array<number | null>, pars: number[]) {
 
 /** Summary for manual tournament-handicap scoring; no System 36 points are used. */
 export function handicapScoreSummary(scores: Array<number | null>, _pars: number[], handicap: number) {
-  const sum = (slice: Array<number | null>) => slice.reduce<number>((total, value) => total + (value ?? 0), 0);
-  const front = sum(scores.slice(0, 9));
-  const back = sum(scores.slice(9, 18));
-  const gross = front + back;
+  const { front, back, gross } = strokeTotals(scores);
   return { front, back, gross, handicap, nett: gross - handicap };
 }

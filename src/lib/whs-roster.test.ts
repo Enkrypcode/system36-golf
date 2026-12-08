@@ -1,3 +1,4 @@
+import { calculateTournamentWinners } from "./winner-engine.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseWhsRoster, rosterMatchesCurrent, rosterPlayers, whsImportDecision, type WhsRoster } from "./whs-roster.ts";
@@ -60,4 +61,33 @@ test("repeated roster matches existing data and saved tournament preserves WHS m
   assert.equal(restored?.tournamentScores[1][0].scores[0], 5);
   assert.equal(restored?.tournamentScores[1][0].sourcePlayerId, "player-1");
   assert.equal(restored?.tournamentScores[1][3].awardCategory, "D");
+});
+
+test("custom WHS roster awards use stable flight IDs and saved display names", () => {
+  const customId = "c6c4f89b-ecd9-41c3-8e73-e7ade25deff3";
+  const definitions = [{id:customId,name:"F-100",min:0,max:25},{id:"SS",name:"Veterans",min:null,max:null}];
+  const payload = {format:"whs-play-setup-v1",tournamentName:"Custom Cup",playDate:"2026-12-15",course:"Sample",
+    flightFormat:"CUSTOM",flights:definitions,players:[
+      {playerId:"one",name:"Flight golfer",handicap:20,flight:"F-100",flightId:customId},
+      {playerId:"two",name:"Senior golfer",handicap:20,flight:"Veterans",flightId:"SS"}
+    ]};
+  const imported = parseWhsRoster(JSON.stringify(payload));
+  const players = rosterPlayers(imported).map(player=>({...player,scores:Array(18).fill(5)}));
+  assert.equal(players[0].whsFlightId,customId);
+  const settings = {tournamentFormat:"whs" as const,scoringSystem:"handicap" as const,whsFlightFormat:imported.flightFormat,whsFlights:imported.flights,overallAwards:false};
+  const results = calculateTournamentWinners([{id:1,pars:Array(18).fill(4),players}],0,[],settings);
+  assert.equal(results.flights["F-100"].length,1);
+  assert.equal(results.flights.Veterans.length,1);
+  assert.equal(results.awards.find(award=>award.code==="BGF-100")?.winner?.name,"Flight golfer");
+  assert.equal(results.awards.find(award=>award.code==="BN 1 Veterans")?.label,"Best Nett 1 Veterans");
+  const saved: SavedTournament = {version:1,step:2,name:payload.tournamentName,roundCount:1,rounds:[{id:1,courseId:1,players:2}],
+    tournamentScores:{1:players},flights:0,flightLimits:[],...settings};
+  const recovered = parseSavedTournament(serializeTournament(saved));
+  assert.deepEqual(recovered?.whsFlights,definitions);
+  assert.equal(recovered?.whsFlightFormat,"CUSTOM");
+  assert.equal(recovered?.tournamentScores[1][0].whsFlightId,customId);
+  const renamed = parseWhsRoster(JSON.stringify({...payload,flights:[{...definitions[0],name:"Championship"},definitions[1]],
+    players:[{...payload.players[0],flight:"Championship"},payload.players[1]]}));
+  assert.equal(rosterPlayers(renamed)[0].whsFlightId,customId);
+  assert.throws(()=>parseWhsRoster(JSON.stringify({...payload,players:[{...payload.players[0],flight:"Veterans"}]})),/invalid WHS data/);
 });

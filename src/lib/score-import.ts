@@ -1,5 +1,5 @@
 import { readSheet } from "read-excel-file/browser";
-import type { AwardCategory, Player } from "@/lib/scoring";
+import { isHoleScore, MAX_HOLE_SCORE, type AwardCategory, type Player } from "./scoring.ts";
 
 export type ScoreImportMode = "players-only" | "players-scores" | "full-roster-scores";
 export type ScoreImportIssue = { rowNumber: number; name: string; reason: string };
@@ -34,7 +34,7 @@ function headerIndex(headers: unknown[]): HeaderIndexes {
 
 function validScore(value: unknown) {
   const text = normalizeText(value);
-  return /^\d{1,2}$/.test(text) && Number(text) >= 1 && Number(text) <= 15 ? Number(text) : null;
+  return /^\d{1,2}$/.test(text) && isHoleScore(Number(text)) ? Number(text) : null;
 }
 
 function importedHandicap(value: unknown) {
@@ -119,7 +119,7 @@ export function previewScoreImport(rows: unknown[][], players: Player[], mode: S
       return validScore(row[column]) ?? undefined;
     }) : undefined;
     if (scores?.some((score) => score === undefined)) {
-      invalid.push({ rowNumber, name, reason: isFullRoster(mode) ? "Entered hole scores must be whole numbers from 1 to 15; blank holes are allowed" : "All 18 hole scores must be whole numbers from 1 to 15" });
+      invalid.push({ rowNumber, name, reason: isFullRoster(mode) ? `Entered hole scores must be whole numbers from 1 to ${MAX_HOLE_SCORE}; blank holes are allowed` : `All 18 hole scores must be whole numbers from 1 to ${MAX_HOLE_SCORE}` });
       return;
     }
     importedNames.add(normalizedName);

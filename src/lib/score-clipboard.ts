@@ -1,8 +1,10 @@
+import { isHoleScore, MAX_HOLE_SCORE } from "./scoring.ts";
+
 export type ScoreClipboardParseResult =
   | { ok: true; values: Array<number | null> }
   | { ok: false; error: string };
 
-const validScore = (value: string) => /^\d{1,2}$/.test(value) && Number(value) >= 1 && Number(value) <= 15;
+const validScore = (value: string) => /^\d{1,2}$/.test(value) && isHoleScore(Number(value));
 
 /** Parses one horizontal, tab-separated score range from a spreadsheet clipboard. */
 export function parseScoreClipboard(text: string): ScoreClipboardParseResult {
@@ -14,7 +16,7 @@ export function parseScoreClipboard(text: string): ScoreClipboardParseResult {
   for (const cell of cells) {
     const value = cell.trim();
     if (!value) { values.push(null); continue; }
-    if (!validScore(value)) return { ok: false, error: "Scores must be whole numbers from 1 to 15." };
+    if (!validScore(value)) return { ok: false, error: `Scores must be whole numbers from 1 to ${MAX_HOLE_SCORE}.` };
     values.push(Number(value));
   }
   return { ok: true, values };

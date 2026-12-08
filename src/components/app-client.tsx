@@ -17,7 +17,7 @@ import { loadGobarHendraSplitNineFixture } from "@/lib/gobar-hendra-jaya-split9-
 import { exportFilename, tournamentResultsCsv } from "@/lib/winner-export";
 import { winnerPdfFilename } from "@/lib/winner-pdf-model";
 import { synchronizeRoundPlayerCounts } from "@/lib/player-removal";
-import { parseWhsRoster, rosterPlayers, whsImportDecision, type WhsFlightFormat, type WhsRoster } from "@/lib/whs-roster";
+import { parseWhsRoster, rosterPlayers, whsImportDecision, type WhsFlightDefinition, type WhsFlightFormat, type WhsRoster } from "@/lib/whs-roster";
 import { blankNovelty, noveltyText, noveltyTypes, type NoveltyEntry, type NoveltyType } from "@/lib/novelties";
 import { calculateJackpotResults, calculateManualJackpotResultPair, defaultJackpotSettings, isValidBlindHoles, normalizeBlindHoles, type JackpotMode, type JackpotResult, type JackpotSettings } from "@/lib/jackpot";
 
@@ -38,6 +38,7 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
   const [name, setName] = useState("");
   const [playDate, setPlayDate] = useState("");
   const [sourceCourse, setSourceCourse] = useState("");
+  const [whsFlights, setWhsFlights] = useState<WhsFlightDefinition[] | undefined>();
   const [whsFlightFormat, setWhsFlightFormat] = useState<WhsFlightFormat | null>(null);
   const [whsPreview, setWhsPreview] = useState<WhsRoster | null>(null);
   const [whsImportError, setWhsImportError] = useState("");
@@ -65,7 +66,7 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
   const [showJackpotRevealConfirm, setShowJackpotRevealConfirm] = useState(false);
   const [manualJackpotInfoOpen, setManualJackpotInfoOpen] = useState(false);
   const [storageReady, setStorageReady] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<"saving" | "saved" | "failed">("saved");
+  const [lastSave, setLastSave] = useState<{ tournament: SavedTournament; status: "saved" | "failed" } | null>(null);
   const [showResetDialog, setShowResetDialog] = useState(false);
   const [showLoadDataDialog, setShowLoadDataDialog] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -97,9 +98,14 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
 
   const updateTournamentScores = useCallback((scores: Record<number, Player[]>) => {
     setTournamentScores(scores);
-    const rosterIds = new Set(Object.values(scores).flat().map((player) => player.id));
-    setNovelties((current) => current.filter((novelty) => !novelty.playerId || rosterIds.has(novelty.playerId)));
-    setRounds((current) => synchronizeRoundPlayerCounts(current, scores));
+    setNovelties((current) => {
+      if (!current.length) return current;
+      const rosterIds = new Set(Object.values(scores).flat().map((player) => player.id));
+      const retained = current.filter((novelty) => !novelty.playerId || rosterIds.has(novelty.playerId));
+      return retained.length === current.length ? current : retained;
+    });
+    setRounds((current) => current.some((round) => scores[round.id] && scores[round.id].length !== round.players)
+      ? synchronizeRoundPlayerCounts(current, scores) : current);
   }, []);
   const updateRound = (id: number, patch: Partial<TournamentRound>) => {
     setRounds((current) => current.map((round) => round.id === id ? { ...round, ...patch } : round));
@@ -116,7 +122,7 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
     setTournamentScores((current) => Object.fromEntries(Object.entries(current).filter(([id]) => Number(id) <= count)));
   };
   const canScore = name.trim().length > 0 && rounds.length === roundCount && rounds.every((round) => typeof round.players === "number" && round.players > 0 && round.courseId !== null && courseById.get(round.courseId)?.pars);
-  const winnerResult = useMemo(() => calculateTournamentWinners(rounds.map((round) => ({ id: round.id, pars: courseById.get(round.courseId ?? -1)?.pars ?? [], players: tournamentScores[round.id] ?? [] })), flights, flightLimits, { scoringSystem, tournamentFormat, whsFlightFormat: whsFlightFormat ?? undefined, nettTieBreakMethod, awardMode, overallAwards, additionalNettAwards }), [courseById, flightLimits, flights, rounds, scoringSystem, tournamentFormat, whsFlightFormat, nettTieBreakMethod, awardMode, overallAwards, additionalNettAwards, tournamentScores]);
+  const winnerResult = useMemo(() => calculateTournamentWinners(rounds.map((round) => ({ id: round.id, pars: courseById.get(round.courseId ?? -1)?.pars ?? [], players: tournamentScores[round.id] ?? [] })), flights, flightLimits, { scoringSystem, tournamentFormat, whsFlightFormat: whsFlightFormat ?? undefined, whsFlights, nettTieBreakMethod, awardMode, overallAwards, additionalNettAwards }), [courseById, flightLimits, flights, rounds, scoringSystem, tournamentFormat, whsFlightFormat, whsFlights, nettTieBreakMethod, awardMode, overallAwards, additionalNettAwards, tournamentScores]);
   const hcpValues = winnerResult.eligible.map((player) => scoringSystem === "handicap" ? player.handicap ?? 0 : player.averageHcp36);
   const hcpRange = hcpValues.length ? `${Math.min(...hcpValues).toFixed(1)}–${Math.max(...hcpValues).toFixed(1)}` : "—";
   const flightRange = (index: number) => flights === 0 ? "" : index === 0
@@ -148,13 +154,15 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
   const noveltyPlayerNames = useMemo(() => new Map(noveltyPlayers.map((player) => [player.id, player.name.trim() || "Unnamed player"])), [noveltyPlayers]);
   const completedNovelties = novelties.filter((novelty) => novelty.playerId && novelty.distance.trim() && noveltyPlayerNames.has(novelty.playerId));
   const standaloneNettAwards = !psgcMode && !whsMode && !splitNineMode && flights === 0 && additionalNettAwards > 0 && (awardMode === "gross-nett" || !overallAwards);
-  const explicitFlightKeys = psgcMode ? ["A", "B", "C", "SS"] : whsMode ? [...whsNumericalFlights, ...(whsHasSuperSenior ? ["SS"] : [])] : null;
-  const flightAwardSections: Array<[string, string[]]> = explicitFlightKeys
-    ? explicitFlightKeys.map((flight): [string, string[]] => [flight === "SS" ? "Super Senior" : `Flight ${flight}`, flight === "SS" ? ["BN 1 SS", "BN 2 SS", "BN 3 SS"] : nettOnlyAwards ? [`BN 1 ${flight}`, `BN 2 ${flight}`, `BN 3 ${flight}`] : [`BG${flight}`, `BN 1 ${flight}`, `BN 2 ${flight}`]])
-    : Array.from({ length: flights }, (_, index): [string, string[]] => { const flight = String.fromCharCode(65 + index); return [`Flight ${flight}`, nettOnlyAwards ? [`BN 1 ${flight}`, `BN 2 ${flight}`, `BN 3 ${flight}`] : [`BG${flight}`, `BN 1 ${flight}`, `BN 2 ${flight}`]]; });
+  const explicitFlightKeys = psgcMode ? ["A", "B", "C", "SS"] : whsMode ? whsFlights?.map(flight=>flight.name) ?? [...whsNumericalFlights, ...(whsHasSuperSenior ? ["SS"] : [])] : null;
+  const seniorFlightName = whsMode && whsFlights ? whsFlights.find(flight=>flight.id==="SS")?.name : "SS";
+  const displayedFlightName = (flight: string) => flight === seniorFlightName && flight === "SS" ? "Super Senior" : "Flight " + flight;
+  const flightAwardSections: Array<[string, string[]]> = (explicitFlightKeys ?? Array.from({length: flights}, (_,i)=>String.fromCharCode(65+i)))
+    .map(flight=>[displayedFlightName(flight),flight===seniorFlightName
+      ? ["BN 1 "+flight,"BN 2 "+flight,"BN 3 "+flight]
+      : nettOnlyAwards ? ["BN 1 "+flight,"BN 2 "+flight,"BN 3 "+flight] : ["BG"+flight,"BN 1 "+flight,"BN 2 "+flight]]);
   const awardSections: Array<[string, string[]]> = [...(overallAwards || psgcMode ? [["Overall", nettOnlyAwards ? ["BN 1", "BN 2", "BN 3"] : ["BGO", "BNO"]] as [string, string[]]] : []), ...(standaloneNettAwards ? [["Best Nett", Array.from({ length: additionalNettAwards }, (_, index) => `BN ${index + 1}`)] as [string, string[]]] : []), ...flightAwardSections];
   const displayedFlightKeys = explicitFlightKeys ?? Array.from({ length: flights }, (_, index) => String.fromCharCode(65 + index));
-  const displayedFlightName = (flight: string) => flight === "SS" ? "Super Senior" : `Flight ${flight}`;
   const roundSummary = rounds.map((round, index) => `Round ${index + 1} — ${courseById.get(round.courseId ?? -1)?.name ?? "Course not selected"}`);
   const splitNineLeaderboards = useMemo(() => ({
     appFront: splitNineLeaderboardRows(winnerResult.splitNine, "front", "app"),
@@ -181,7 +189,7 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
     setName(saved.name);
     setPlayDate(saved.playDate ?? "");
     setSourceCourse(saved.sourceCourse ?? "");
-    setWhsFlightFormat(saved.whsFlightFormat ?? null);
+    setWhsFlightFormat(saved.whsFlightFormat ?? null); setWhsFlights(saved.whsFlights);
     setRoundCount(saved.roundCount);
     setRounds(synchronizeRoundPlayerCounts(restoredRounds, saved.tournamentScores));
     setTournamentScores(saved.tournamentScores);
@@ -216,6 +224,7 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
   const currentTournament = useMemo<SavedTournament>(() => ({
     version: 1, step, name, playDate, sourceCourse,
     ...(whsFlightFormat ? { whsFlightFormat } : {}),
+    ...(whsFlights ? {whsFlights} : {}),
     roundCount, rounds,
     courseData: Array.from(new Set(rounds.map((round) => round.courseId))).flatMap((id) => {
       const course = courseById.get(id ?? -1);
@@ -224,24 +233,30 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
     tournamentScores, pairingGroups, flights, flightLimits, overallAwards, additionalNettAwards,
     scoringSystem, tournamentFormat, awardMode, system36AwardMode, handicapAwardMode,
     nettTieBreakMethod, system36NettTieBreakMethod, handicapNettTieBreakMethod, novelties, jackpot,
-  }), [flightLimits, flights, overallAwards, additionalNettAwards, name, playDate, sourceCourse, whsFlightFormat, roundCount, rounds, scoringSystem, step, tournamentFormat, awardMode, system36AwardMode, handicapAwardMode, nettTieBreakMethod, system36NettTieBreakMethod, handicapNettTieBreakMethod, tournamentScores, pairingGroups, novelties, jackpot, courseById]);
+  }), [flightLimits, flights, overallAwards, additionalNettAwards, name, playDate, sourceCourse, whsFlightFormat, whsFlights, roundCount, rounds, scoringSystem, step, tournamentFormat, awardMode, system36AwardMode, handicapAwardMode, nettTieBreakMethod, system36NettTieBreakMethod, handicapNettTieBreakMethod, tournamentScores, pairingGroups, novelties, jackpot, courseById]);
+
+  const saveStatus = !hasTournamentData ? "saved" : lastSave?.tournament === currentTournament ? lastSave.status : "saving";
+  const saveTournament = useCallback(() => {
+    try {
+      window.localStorage.setItem(TOURNAMENT_STORAGE_KEY, serializeTournament(currentTournament));
+      setLastSave({ tournament: currentTournament, status: "saved" });
+    } catch {
+      setLastSave({ tournament: currentTournament, status: "failed" });
+    }
+  }, [currentTournament]);
 
   useEffect(() => {
     if (!storageReady || !hasTournamentData) return;
-    const save = () => {
-      const saved = currentTournament;
-      try { window.localStorage.setItem(TOURNAMENT_STORAGE_KEY, serializeTournament(saved)); setSaveStatus("saved"); } catch { setSaveStatus("failed"); }
-    };
-    const timeout = window.setTimeout(save, 300);
-    const saveWhenHidden = () => { if (document.visibilityState === "hidden") save(); };
-    window.addEventListener("pagehide", save);
+    const timeout = window.setTimeout(saveTournament, 300);
+    const saveWhenHidden = () => { if (document.visibilityState === "hidden") saveTournament(); };
+    window.addEventListener("pagehide", saveTournament);
     document.addEventListener("visibilitychange", saveWhenHidden);
     return () => {
       window.clearTimeout(timeout);
-      window.removeEventListener("pagehide", save);
+      window.removeEventListener("pagehide", saveTournament);
       document.removeEventListener("visibilitychange", saveWhenHidden);
     };
-  }, [currentTournament, hasTournamentData, storageReady]);
+  }, [hasTournamentData, saveTournament, storageReady]);
 
   const startNewTournament = () => {
     if (resetting) return;
@@ -253,7 +268,7 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
     setName("");
     setPlayDate("");
     setSourceCourse("");
-    setWhsFlightFormat(null);
+    setWhsFlightFormat(null); setWhsFlights(undefined);
     setRoundCount(1);
     setRounds([blankRound(1)]);
     setTournamentScores({});
@@ -271,7 +286,7 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
     setResetting(false);
   };
   const matchingWhsCourse = whsPreview ? courses.find((course) => course.pars && course.name.trim().toLocaleLowerCase() === whsPreview.course.trim().toLocaleLowerCase()) : undefined;
-  const whsDecision = whsPreview ? whsImportDecision(whsPreview, { name, playDate, sourceCourse, flightFormat: whsFlightFormat ?? undefined, players: tournamentScores[1] ?? [], meaningful: hasMeaningfulTournament }) : null;
+  const whsDecision = whsPreview ? whsImportDecision(whsPreview, { name, playDate, sourceCourse, flightFormat: whsFlightFormat ?? undefined, flights:whsFlights, players: tournamentScores[1] ?? [], meaningful: hasMeaningfulTournament }) : null;
   const sameWhsRoster = whsDecision === "same";
   const whsImportBlocked = whsDecision === "blocked";
   const chooseWhsRoster = async (file: File | undefined) => {
@@ -288,7 +303,7 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
     if (sameWhsRoster) { setWhsPreview(null); return; }
     setRestoredCourseData([]);
     const imported = rosterPlayers(whsPreview);
-    setName(whsPreview.tournamentName); setPlayDate(whsPreview.playDate); setSourceCourse(whsPreview.course); setWhsFlightFormat(whsPreview.flightFormat);
+    setName(whsPreview.tournamentName); setPlayDate(whsPreview.playDate); setSourceCourse(whsPreview.course); setWhsFlightFormat(whsPreview.flightFormat); setWhsFlights(whsPreview.flights);
     setRoundCount(1); setRounds([{ id: 1, courseId: matchingWhsCourse?.id ?? null, players: imported.length }]);
     setTournamentScores({ 1: imported }); setScoringSystem("handicap"); setTournamentFormat("whs"); setPairingGroups({});
     setFlights(0); setFlightLimits([]); setNovelties([]); setJackpot(defaultJackpotSettings());
@@ -302,7 +317,7 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
   };
   const finishFixtureLoad = () => {
     setPlayDate(""); setSourceCourse("");
-    setWhsFlightFormat(null);
+    setWhsFlightFormat(null); setWhsFlights(undefined);
     setScoreEntryRevision((current) => current + 1);
     setShowLoadDataDialog(false);
     setShowReplaceDataDialog(false);
@@ -480,7 +495,8 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
         <div className="round-setup-list">{rounds.map((round, index) => { const course = round.courseId === null ? undefined : courseById.get(round.courseId); return <article key={round.id} className="round-setup"><b>Round {index + 1}</b><label>Golf course<CourseCombobox courses={courses} selectedCourse={course} onSelect={(selected) => updateRound(round.id, { courseId: selected.id })} /></label><label>Number of players<input type="text" inputMode="numeric" value={tournamentScores[round.id]?.length ?? round.players ?? ""} placeholder="Enter number of players" readOnly={tournamentScores[round.id] !== undefined} title={tournamentScores[round.id] !== undefined ? "Managed from the Score Entry roster" : undefined} onChange={(event) => { if (event.target.value === "") { updateRound(round.id, { players: null }); return; } const value = Number(event.target.value); if (Number.isInteger(value) && value >= 1 && value <= 200) updateRound(round.id, { players: value }); }} /></label><span className={course ? (course.pars ? "par-ready" : "par-missing") : "par-empty"}>{course ? (course.pars ? `Par ${course.pars.reduce((total, par) => total + par, 0)} loaded automatically` : "Unavailable for scoring — missing or invalid PAR data") : "Select a course to load PAR"}</span></article>; })}</div>
         <div className="step-action"><button className="primary-button" disabled={!canScore} onClick={() => setStep(2)}>Continue to Score Entry →</button>{!canScore && <small>Choose valid courses with complete hole PAR data to continue.</small>}</div>
       </section>}
-      {step === 2 && <>{fixtureLoadNotice && !psgcSourceNoteDismissed && <div className="fixture-load-notice" role="status"><span>{fixtureLoadNotice}</span><button type="button" aria-label="Dismiss source note" title="Dismiss source note" onClick={() => { setPsgcSourceNoteDismissed(true); try { window.localStorage.setItem(PSGC_SOURCE_NOTE_DISMISSED_KEY, "dismissed"); } catch { /* Dismissal still applies for this session. */ } }}>×</button></div>}<ScoreEntry key={scoreEntryRevision} tournamentName={name} rounds={rounds} courses={courseById} savedScores={tournamentScores} pairingGroups={pairingGroups} onPairingGroupsChange={(roundId, codes) => { setSaveStatus("saving"); setPairingGroups((current) => ({ ...current, [roundId]: codes })); }} saveStatus={saveStatus} scoringSystem={scoringSystem} tournamentFormat={tournamentFormat} jackpotEnabled={jackpot.enabled} jackpotMode={jackpot.mode} jackpotBlindHoles={jackpot.revealed ? jackpot.blindHoles : []} jackpotRevealed={jackpot.revealed} onScoresChange={updateTournamentScores} onHandicapChange={(playerId, handicap) => setTournamentScores((current) => Object.fromEntries(Object.entries(current).map(([round, players]) => [round, players.map((player) => player.id === playerId ? { ...player, handicap } : player)])))} onBack={() => setStep(1)} onContinue={(scores) => { updateTournamentScores(scores); setStep(3); }} /></>}
+      {step === 2 && !rounds.length && <section className="setup-step"><p role="alert">No round is available for score entry.</p><button className="secondary-button" type="button" onClick={() => setStep(1)}>Edit tournament</button></section>}
+      {step === 2 && rounds.length > 0 && <>{fixtureLoadNotice && !psgcSourceNoteDismissed && <div className="fixture-load-notice" role="status"><span>{fixtureLoadNotice}</span><button type="button" aria-label="Dismiss source note" title="Dismiss source note" onClick={() => { setPsgcSourceNoteDismissed(true); try { window.localStorage.setItem(PSGC_SOURCE_NOTE_DISMISSED_KEY, "dismissed"); } catch { /* Dismissal still applies for this session. */ } }}>×</button></div>}<ScoreEntry key={scoreEntryRevision} tournamentName={name} rounds={rounds} courses={courseById} savedScores={tournamentScores} pairingGroups={pairingGroups} onPairingGroupsChange={(roundId, codes) => { setPairingGroups((current) => ({ ...current, [roundId]: codes })); }} saveStatus={saveStatus} onRetrySave={saveTournament} smartScanEnabled={isAdmin} onAdminExpired={expireAdmin} scoringSystem={scoringSystem} tournamentFormat={tournamentFormat} jackpotEnabled={jackpot.enabled} jackpotMode={jackpot.mode} jackpotBlindHoles={jackpot.revealed ? jackpot.blindHoles : []} jackpotRevealed={jackpot.revealed} onScoresChange={updateTournamentScores} onHandicapChange={(playerId, handicap) => setTournamentScores((current) => Object.fromEntries(Object.entries(current).map(([round, players]) => [round, players.map((player) => player.id === playerId ? { ...player, handicap } : player)])))} onBack={() => setStep(1)} onContinue={(scores) => { updateTournamentScores(scores); setStep(3); }} /></>}
       {step === 3 && <section className="awards-step">
         <div className="awards-page-header"><div className="step-intro"><p>STEP 3</p><h1>Winners & awards</h1><span>Only players with a complete scorecard in every round are eligible for final awards.</span></div><div className="winner-export-actions"><button className="secondary-button" type="button" disabled={isExporting} onClick={saveWinnersImage}>{isExporting ? "Saving…" : "Save as Image"}</button><button className="secondary-button" type="button" disabled={isSavingPdf} onClick={saveWinnersPdf}>{isSavingPdf ? "Saving PDF…" : "Save as PDF"}</button><button className="secondary-button" type="button" onClick={exportResultsCsv}>Export Awards CSV</button></div></div>
         {exportError && <p className="validation-error">{exportError}</p>}
@@ -505,7 +521,7 @@ export function SimpleTournamentTool({ courses }: { courses: ScoringCourse[] }) 
     <footer className="app-footer"><span>© 2026 EnkrypScore. All rights reserved.</span><span>Designed &amp; Built by Fikri · AI-assisted</span></footer>
     {whsPreview && <div className="reset-backdrop" role="presentation"><section className="reset-dialog whs-roster-dialog" role="dialog" aria-modal="true" aria-labelledby="whs-roster-title"><h2 id="whs-roster-title">Review WHS Play Setup roster</h2><p><strong>{whsPreview.tournamentName}</strong> · {whsPreview.playDate} · {whsPreview.course}</p><p>{whsPreview.players.length} players · {whsPreview.flightFormat} · {matchingWhsCourse ? "Course matched" : "Choose the course manually after import"}</p>{whsImportBlocked && <p className="validation-error">An existing tournament is open. Use New Tournament first to protect its roster and scores.</p>}{sameWhsRoster && <p>This roster is already imported. No duplicate players will be created.</p>}<div className="whs-roster-list"><table><thead><tr><th>Player</th><th>HC</th><th>Flight</th><th>Tee</th></tr></thead><tbody>{whsPreview.players.map((player) => <tr key={player.playerId}><td>{player.name}</td><td>{player.handicap}</td><td>{player.flight}</td><td>{player.tee ?? "—"}</td></tr>)}</tbody></table></div><p className="score-import-mode-note">Pairings and hole scores remain blank. WHS Flight awards use the assigned categories. Pairings remain separate.</p><div><button className="secondary-button" type="button" onClick={() => setWhsPreview(null)}>Cancel</button><button className="primary-button" type="button" disabled={whsImportBlocked} onClick={importWhsRoster}>{sameWhsRoster ? "Done" : "Import roster"}</button></div></section></div>}{showJackpotRevealConfirm && <div className="reset-backdrop" role="presentation"><section className="reset-dialog" role="dialog" aria-modal="true" aria-labelledby="reveal-jackpot-title"><h2 id="reveal-jackpot-title">Reveal Blind Holes?</h2><p>This will reveal the locked Jackpot holes on the Winners page. It does not change player scores or primary tournament results.</p><div><button className="secondary-button" type="button" onClick={() => setShowJackpotRevealConfirm(false)}>Cancel</button><button className="primary-button" type="button" onClick={() => { setJackpot((current) => ({ ...current, revealed: true })); setShowJackpotRevealConfirm(false); }}>Reveal Blind Holes</button></div></section></div>}
     {showResetDialog && <div className="reset-backdrop" role="presentation"><section className="reset-dialog" role="dialog" aria-modal="true" aria-labelledby="reset-title"><h2 id="reset-title">Start a new tournament?</h2><p>Your current tournament data, player names, scores, rounds, and winner settings will be cleared. This action cannot be undone.</p><div><button className="secondary-button" type="button" disabled={resetting} onClick={() => setShowResetDialog(false)}>Cancel</button><button className="reset-confirm-button" type="button" disabled={resetting} onClick={startNewTournament}>{resetting ? "Starting…" : "Start New Tournament"}</button></div></section></div>}
-    {showAdminDialog && <div className="reset-backdrop" role="presentation"><form className="reset-dialog admin-dialog" role="dialog" aria-modal="true" aria-labelledby="admin-title" onSubmit={(event) => { event.preventDefault(); void unlockAdmin(); }}><h2 id="admin-title">Unlock Admin Mode</h2><p>Use the administrator password to access historical test data.</p><label>Password<input type="password" autoComplete="current-password" value={adminPassword} onChange={(event) => setAdminPassword(event.target.value)} autoFocus /></label>{adminError && <p className="validation-error">{adminError}</p>}<div><button className="secondary-button" type="button" disabled={adminAuthenticating} onClick={() => { setAdminPassword(""); setAdminError(""); setShowAdminDialog(false); }}>Cancel</button><button className="primary-button" type="submit" disabled={!adminPassword || adminAuthenticating}>{adminAuthenticating ? "Unlocking…" : "Unlock"}</button></div></form></div>}
+    {showAdminDialog && <div className="reset-backdrop" role="presentation"><form className="reset-dialog admin-dialog" role="dialog" aria-modal="true" aria-labelledby="admin-title" onSubmit={(event) => { event.preventDefault(); void unlockAdmin(); }}><h2 id="admin-title">Unlock Admin Mode</h2><p>Use the administrator password to access tournament administration and Smart Scan.</p><label>Password<input type="password" autoComplete="current-password" value={adminPassword} onChange={(event) => setAdminPassword(event.target.value)} autoFocus /></label>{adminError && <p className="validation-error">{adminError}</p>}<div><button className="secondary-button" type="button" disabled={adminAuthenticating} onClick={() => { setAdminPassword(""); setAdminError(""); setShowAdminDialog(false); }}>Cancel</button><button className="primary-button" type="submit" disabled={!adminPassword || adminAuthenticating}>{adminAuthenticating ? "Unlocking…" : "Unlock"}</button></div></form></div>}
     {showLoadDataDialog && isAdmin && <div className="reset-backdrop" role="presentation"><section className="load-data-dialog" role="dialog" aria-modal="true" aria-labelledby="load-data-title"><h2 id="load-data-title">Load Tournament Data</h2><SavedTournamentList onLoad={requestSnapshotLoad} onExpired={expireAdmin} /><h3 className="historical-data-heading">Demo / Historical Data</h3><article><h3>KBP &amp; JNG Historical Data</h3><p>Round 1: Parahyangan Golf Bandung <b>40 players</b></p><p>Round 2: Jatinangor National Golf &amp; Resort <b>29 players</b></p><button className="primary-button" type="button" onClick={() => requestHistoricalDataLoad("kbp-jng")}>Load</button></article><article><h3>PSGC — Gobar Rancamaya · 2 September 2026</h3><p>Rancamaya Golf Course <b>60 players</b></p><p>Handicap scoring · PSGC award profile</p><button className="primary-button" type="button" onClick={() => requestHistoricalDataLoad("psgc-rancamaya")}>Load</button></article><article><h3>GOBAR — Hendra Jaya 62th Anniversary</h3><p>The Manor Golf &amp; Estate <b>9 players</b></p><p>Handicap · Split 9-Hole Demo</p><button className="primary-button" type="button" onClick={() => requestHistoricalDataLoad("gobar-hendra-split9")}>Load</button></article><div><button className="secondary-button" type="button" onClick={() => setShowLoadDataDialog(false)}>Cancel</button></div></section></div>}
     {showReplaceDataDialog && isAdmin && <div className="reset-backdrop" role="presentation"><section className="reset-dialog" role="dialog" aria-modal="true" aria-labelledby="replace-data-title"><h2 id="replace-data-title">Replace current tournament?</h2><p>Loading this data will replace the current tournament, player names, scores, rounds, and winner settings.</p>{snapshotLoadError && <p role="alert" className="validation-error">{snapshotLoadError}</p>}<div><button className="secondary-button" type="button" onClick={() => setShowReplaceDataDialog(false)}>Cancel</button><button className="reset-confirm-button" type="button" onClick={loadSelectedDataset}>Replace &amp; Load</button></div></section></div>}
     <div className="winner-export-canvas" aria-hidden="true"><section className="winner-export-sheet" ref={exportSheetRef}><header><p>EnkrypScore</p><h1>{name || "Golf Tournament"}</h1><span>{rounds.length} {rounds.length === 1 ? "Round" : "Rounds"} · {roundSummary.join("  |  ")}</span></header>{!splitNineMode && <div className="winner-export-summary"><div><b>{winnerResult.eligible.length}</b><span>Eligible players</span></div><div><b>{winnerResult.notEligible}</b><span>Not eligible</span></div><div><b>{explicitFlightKeys ? explicitFlightKeys.length : flights}</b><span>{explicitFlightKeys ? "Award categories" : flights === 1 ? "Flight" : "Flights"}</span></div></div>}{!splitNineMode && <p className="winner-export-ranges">{explicitFlightKeys ? `${psgcMode ? "PSGC" : "WHS"} assigned categories: ${explicitFlightKeys.map(displayedFlightName).join(" · ")}` : Array.from({ length: flights }, (_, index) => `Flight ${String.fromCharCode(65 + index)}: ${flightRange(index)}`).join(" · ")}</p>}{splitNineMode ? <section className="split-nine-export"><h2>Split 9-Hole Results</h2><div className="split-nine-export-overall"><h3>Overall</h3><div>{(winnerResult.splitNine?.overallAwards ?? []).map((award) => <article key={award.code}><b>{award.code}</b><span>{award.winner?.name ?? (award.tied ? "Tied — Manual Decision" : "No eligible player")}</span>{award.winner && <small>{award.code === "BGO" ? "Gross" : "Nett"} {award.code === "BGO" ? award.winner.aggregateGross : award.winner.aggregateNett}</small>}</article>)}</div></div><div className="split-nine-export-grid"><section><h3>1st Nine Leaderboard</h3><table><thead><tr><th>Rank</th><th>Player Name</th><th>Gross</th><th>½ HCP</th><th>Nett</th><th>Award</th></tr></thead><tbody>{splitNineLeaderboards.exportFront.map((entry) => <tr className={entry.award === "Champion" ? "split-nine-export-winner" : entry.award ? "split-nine-export-runner-up" : ""} key={entry.player.key}><td><span className="split-nine-export-cell">{entry.rank}</span></td><td><span className="split-nine-export-cell split-nine-export-player"><strong>{entry.player.name}</strong></span></td><td><span className="split-nine-export-cell">{entry.player.frontGross}</span></td><td><span className="split-nine-export-cell">{entry.player.halfHandicap}</span></td><td><span className="split-nine-export-cell">{entry.player.frontNett}</span></td><td><span className="split-nine-export-cell">{entry.award ?? ""}</span></td></tr>)}</tbody></table></section><section><h3>2nd Nine Leaderboard</h3><table><thead><tr><th>Rank</th><th>Player Name</th><th>Gross</th><th>½ HCP</th><th>Nett</th><th>Award</th></tr></thead><tbody>{splitNineLeaderboards.exportBack.map((entry) => <tr className={entry.award === "Champion" ? "split-nine-export-winner" : entry.award ? "split-nine-export-runner-up" : ""} key={entry.player.key}><td><span className="split-nine-export-cell">{entry.rank}</span></td><td><span className="split-nine-export-cell split-nine-export-player"><strong>{entry.player.name}</strong></span></td><td><span className="split-nine-export-cell">{entry.player.backGross}</span></td><td><span className="split-nine-export-cell">{entry.player.halfHandicap}</span></td><td><span className="split-nine-export-cell">{entry.player.backNett}</span></td><td><span className="split-nine-export-cell">{entry.award ?? ""}</span></td></tr>)}</tbody></table></section></div></section> : <><div className="winner-export-awards">{awardSections.map(([title, codes]) => <article key={title || "tournament-nett"}>{title && <h2>{title}</h2>}{codes.map((code) => { const award = winnerResult.awards.find((item) => item.code === code); const metric = award ? awardMetric(award) : ""; return <div className="winner-export-award" key={code}><b>{code}</b>{award?.winner ? <span><strong>{award.winner.name}</strong><small>{metric} {metric === "Gross" ? award.winner.aggregateGross : award.winner.aggregateNett}</small><em>{(metric === "Gross" ? award.winner.roundGross : award.winner.roundNett).map((value, index) => `R${index + 1} ${value}`).join(" + ")}</em>{award.countbackStage && <i>Tie-break: {tieBreakStage(award)}{tieBreakOpponents(award) && <><br />vs {tieBreakOpponents(award)}</>}</i>}</span> : <span>{award?.tied ? "TIE — Manual Decision" : "No player awarded"}</span>}</div>; })}</article>)}</div></>}{jackpot.enabled && <section className="winner-export-jackpot"><h2>Jackpot · {jackpotModeLabel}</h2><p>{jackpot.mode === "blind-hole" ? jackpot.revealed ? `Blind holes: ${jackpot.blindHoles.map((hole) => `H${hole}`).join(" · ")}` : "4 Blind Holes Locked" : jackpot.locked ? "Manual values · 4 Blind Holes Locked" : "Manual values · Blind Hole setup pending lock"}</p><div className="winner-export-jackpot-champions"><article><span>Target 1–9 Winner</span><strong>{jackpotChampionText(jackpotFrontResults)}</strong></article><article><span>Target 10–18 Winner</span><strong>{jackpotChampionText(jackpotBackResults)}</strong></article></div><div className="winner-export-jackpot-tables">{([["Target 1–9", jackpotFrontResults], ["Target 10–18", jackpotBackResults]] as const).map(([title, results]) => <section key={title}><h3>{title}</h3><table><thead><tr><th>No</th><th>Player Name</th><th>Target</th><th>Final</th><th>Delta</th><th>Result</th></tr></thead><tbody>{results.map((entry, index) => <tr key={entry.playerId}><td>{entry.rank ?? index + 1}</td><td>{entry.name || "Unnamed player"}</td><td>{entry.target ?? "—"}</td><td>{entry.final ?? "—"}</td><td>{entry.result === "DIS" ? "DIS" : entry.delta ?? "—"}</td><td>{entry.result === "DIS" ? "DIS" : entry.excluded ? "Already won First Nine" : entry.result === "ELIGIBLE" ? entry.rank === 1 ? "Leading" : "Eligible" : "Incomplete"}</td></tr>)}</tbody></table></section>)}</div></section>}{completedNovelties.length > 0 && <section className="winner-export-novelties"><h2>Novelties</h2>{completedNovelties.map((novelty) => <p key={novelty.id}>{noveltyText(novelty, noveltyPlayerNames.get(novelty.playerId)!)}</p>)}</section>}<footer>Generated by EnkrypScore · {exportTimestamp}</footer></section></div>

@@ -1,10 +1,10 @@
+import type {WhsFlightDefinition,WhsFlightFormat} from "./whs-roster.ts";
 import { handicapScoreSummary, scoreSummary, type AwardMode, type NettTieBreakMethod, type Player, type ScoringSystem, type TournamentFormat } from "./scoring.ts";
-import type { WhsFlightFormat } from "./whs-roster.ts";
 
 export type TournamentRoundScores = { id: number; pars: number[]; players: Player[] };
 export type TournamentPlayer = {
   key: string; name: string; aggregateGross: number; aggregateNett: number; averageHcp36: number;
-  handicap?: number; awardCategory?: "A" | "B" | "C" | "D" | "SS";
+  handicap?: number; awardCategory?: string; whsFlightId?:string;
   roundGross: number[]; roundNett: number[]; finalScores: number[]; finalHcp36: number; finalHandicap?: number; flight?: string;
 };
 export type TieBreakStage = "HCP" | "HANDICAP" | "CB9" | "CB6" | "CB3" | "CB1";
@@ -14,7 +14,7 @@ export type SplitNineAwardPosition = "Champion" | "Runner Up 1" | "Runner Up 2";
 export type SplitNineCountbackStage = "CB6" | "CB3" | "CB1";
 export type SplitNineResult = { leaderboard: SplitNinePlayer[]; overallAwards: Award[]; firstAwards: Record<string, SplitNineAwardPosition>; secondAwards: Record<string, SplitNineAwardPosition>; firstAwardCountbacks: Record<string, SplitNineCountbackStage>; secondAwardCountbacks: Record<string, SplitNineCountbackStage>; firstChampion?: SplitNinePlayer; firstTied?: SplitNinePlayer[]; secondChampion?: SplitNinePlayer; secondTied?: SplitNinePlayer[] };
 export type WinnerResult = { eligible: TournamentPlayer[]; notEligible: number; flights: Record<string, TournamentPlayer[]>; awards: Award[]; splitNine?: SplitNineResult; validationError?: string };
-export type WinnerOptions = { scoringSystem?: ScoringSystem; tournamentFormat?: TournamentFormat; whsFlightFormat?: WhsFlightFormat; nettTieBreakMethod?: NettTieBreakMethod; awardMode?: AwardMode; overallAwards?: boolean; additionalNettAwards?: number };
+export type WinnerOptions = { scoringSystem?: ScoringSystem; tournamentFormat?: TournamentFormat; whsFlightFormat?: WhsFlightFormat; whsFlights?:WhsFlightDefinition[]; nettTieBreakMethod?: NettTieBreakMethod; awardMode?: AwardMode; overallAwards?: boolean; additionalNettAwards?: number };
 
 const keyFor = (player: Player) => player.id || player.name.trim().toLocaleLowerCase();
 const complete = (player: Player) => player.scores.length === 18 && player.scores.every((score) => Number.isInteger(score) && (score as number) >= 1);
@@ -144,10 +144,12 @@ export function calculateTournamentWinners(rounds: TournamentRoundScores[], flig
   const additionalNettAwards = Math.max(0, Math.min(3, Math.trunc(options.additionalNettAwards ?? (awardMode === "nett-only" && !overallAwards && tournamentFormat === "standard" && flightCount === 0 ? 3 : 0))));
   const nettTieBreakMethod = options.nettTieBreakMethod ?? (scoringSystem === "system36" || tournamentFormat === "psgc" ? "lower-handicap" : "countback");
   if (!rounds.length) return { eligible: [], notEligible: 0, flights: {}, awards: [] };
+  const namedFlights = options.whsFlights;
   if (tournamentFormat === "whs") {
-    if (options.whsFlightFormat !== "A-C" && options.whsFlightFormat !== "A-D") return { eligible: [], notEligible: 0, flights: {}, awards: [], validationError: "Choose a WHS Flight format before calculating awards." };
+    if (options.whsFlightFormat !== "A-C" && options.whsFlightFormat !== "A-D" && !(options.whsFlightFormat === "CUSTOM" && namedFlights?.length)) return { eligible: [], notEligible: 0, flights: {}, awards: [], validationError: "Choose a WHS Flight format before calculating awards." };
     const allowed = new Set(options.whsFlightFormat === "A-C" ? ["A", "B", "C", "SS"] : ["A", "B", "C", "D", "SS"]);
-    if (rounds.some((round) => round.players.some((player) => !allowed.has(player.awardCategory ?? "") || !Number.isInteger(player.handicap) || (player.handicap ?? -1) < 0 || (player.handicap ?? 73) > 72))) {
+    const byId = new Map(namedFlights?.map(flight=>[flight.id,flight.name]));
+    if (rounds.some((round) => round.players.some((player) => (namedFlights ? !player.whsFlightId || byId.get(player.whsFlightId)!==player.awardCategory : !allowed.has(player.awardCategory ?? "")) || !Number.isInteger(player.handicap) || (player.handicap ?? -1) < 0 || (player.handicap ?? 73) > 72))) {
       return { eligible: [], notEligible: 0, flights: {}, awards: [], validationError: "Every WHS player needs an assigned Flight and effective HC in the imported format." };
     }
   }
@@ -163,19 +165,26 @@ export function calculateTournamentWinners(rounds: TournamentRoundScores[], flig
     const handicap = finalPlayer.handicap ?? 0;
     if (scoringSystem === "handicap") {
       const summaries = rounds.map((round) => handicapScoreSummary(roundPlayers.get(round.id)!.scores, round.pars, handicap));
-      eligible.push({ key, name: finalPlayer.name, aggregateGross: sum(summaries.map((summary) => summary.gross)), aggregateNett: sum(summaries.map((summary) => summary.nett)), averageHcp36: 0, handicap, awardCategory: finalPlayer.awardCategory, roundGross: summaries.map((summary) => summary.gross), roundNett: summaries.map((summary) => summary.nett), finalScores: finalPlayer.scores as number[], finalHcp36: 0, finalHandicap: handicap });
+      eligible.push({ key, name: finalPlayer.name, aggregateGross: sum(summaries.map((summary) => summary.gross)), aggregateNett: sum(summaries.map((summary) => summary.nett)), averageHcp36: 0, handicap, awardCategory: finalPlayer.awardCategory, whsFlightId:finalPlayer.whsFlightId, roundGross: summaries.map((summary) => summary.gross), roundNett: summaries.map((summary) => summary.nett), finalScores: finalPlayer.scores as number[], finalHcp36: 0, finalHandicap: handicap });
     } else {
       const summaries = rounds.map((round) => scoreSummary(roundPlayers.get(round.id)!.scores, round.pars));
       eligible.push({ key, name: finalPlayer.name, aggregateGross: sum(summaries.map((summary) => summary.gross)), aggregateNett: sum(summaries.map((summary) => summary.nett)), averageHcp36: sum(summaries.map((summary) => summary.system36Handicap)) / summaries.length, roundGross: summaries.map((summary) => summary.gross), roundNett: summaries.map((summary) => summary.nett), finalScores: finalPlayer.scores as number[], finalHcp36: summaries.at(-1)!.system36Handicap });
     }
   }
   if (tournamentFormat === "split9") return { eligible, notEligible: entries.size - eligible.length, flights: {}, awards: [], splitNine: calculateSplitNine(eligible, nettTieBreakMethod) };
-  const flights: Record<string, TournamentPlayer[]> = {};
-  const whsNumericalFlights = options.whsFlightFormat === "A-C" ? ["A", "B", "C"] : ["A", "B", "C", "D"];
-  const whsHasSuperSenior = tournamentFormat === "whs" && rounds.some((round) => round.players.some((player) => player.awardCategory === "SS"));
-  const explicitCategories = tournamentFormat === "psgc" ? [...psgcCategories] : tournamentFormat === "whs" ? [...whsNumericalFlights, ...(whsHasSuperSenior ? ["SS"] : [])] : null;
+  const flights: Record<string, TournamentPlayer[]> = tournamentFormat === "whs" && namedFlights ? Object.create(null) : {};
+  const senior = namedFlights?.find(flight=>flight.id==="SS");
+  const whsNumericalFlights = namedFlights ? namedFlights.filter(flight=>flight.id!=="SS").map(flight=>flight.name) : options.whsFlightFormat === "A-C" ? ["A", "B", "C"] : ["A", "B", "C", "D"];
+  const seniorLabel = senior?.name ?? "SS";
+  const whsHasSuperSenior = tournamentFormat === "whs" && (namedFlights ? !!senior : rounds.some(round=>round.players.some(player=>player.awardCategory==="SS")));
+  const explicitCategories = tournamentFormat === "psgc" ? [...psgcCategories] : tournamentFormat === "whs" ? [...whsNumericalFlights, ...(whsHasSuperSenior ? [seniorLabel] : [])] : null;
   if (explicitCategories) {
-    for (const category of explicitCategories) flights[category] = eligible.filter((player) => player.awardCategory === category).map((player) => ({ ...player, flight: category }));
+    const assigned = new Map(tournamentFormat==="whs" ? namedFlights?.map(flight=>[flight.name,flight.id]) : []);
+    for (const category of explicitCategories) {
+      const id = assigned.get(category);
+      flights[category] = eligible.filter(player => id ? player.whsFlightId===id : player.awardCategory===category)
+        .map(player=>({...player,flight:category}));
+    }
   } else {
     const flightValue = (player: TournamentPlayer) => scoringSystem === "handicap" ? player.handicap ?? 0 : player.averageHcp36;
     const count = Math.max(0, flightCount);
@@ -214,10 +223,12 @@ export function calculateTournamentWinners(rounds: TournamentRoundScores[], flig
       if (awardMode === "nett-only") addAward(`BN 3 ${flight}`, `Best Nett 3 ${flight}`, available(members), "aggregateNett");
     }
     if (tournamentFormat === "psgc" || whsHasSuperSenior) {
-      const superSenior = flights.SS ?? [];
-      addAward("BN 1 SS", "Best Nett 1 Super Senior", available(superSenior), "aggregateNett");
-      addAward("BN 2 SS", "Best Nett 2 Super Senior", available(superSenior), "aggregateNett");
-      addAward("BN 3 SS", "Best Nett 3 Super Senior", available(superSenior), "aggregateNett");
+      const label = tournamentFormat === "psgc" || seniorLabel === "SS" ? "Super Senior" : seniorLabel;
+      const seniorCode = tournamentFormat === "psgc" ? "SS" : seniorLabel;
+      const superSenior = flights[seniorCode] ?? [];
+      addAward("BN 1 " + seniorCode, "Best Nett 1 " + label, available(superSenior), "aggregateNett");
+      addAward("BN 2 " + seniorCode, "Best Nett 2 " + label, available(superSenior), "aggregateNett");
+      addAward("BN 3 " + seniorCode, "Best Nett 3 " + label, available(superSenior), "aggregateNett");
     }
   } else {
     for (let index = 0; index < Math.max(0, flightCount); index++) {
