@@ -1,17 +1,67 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adjustedJackpotTotal, calculateJackpotResults, calculateManualJackpotResultPair, calculateManualJackpotResults, defaultJackpotSettings, isValidBlindHoles } from "./jackpot.ts";
+import { adjustedJackpotTotal, calculateJackpotResults, calculateManualJackpotResultPair, calculateManualJackpotResults, changeBlindHoleCount, defaultJackpotSettings, isValidBlindHoles, lockBlindHoles, revealBlindHoles, toggleBlindHole } from "./jackpot.ts";
+import { loadCourseCatalog } from "./course-catalog.ts";
 import { handicapScoreSummary, scoreSummary, type Player } from "./scoring.ts";
 
 const pars = Array(18).fill(4);
 const player = (id: string, scores: number[], front?: number, back?: number): Player => ({ id, name: id, scores, ...(front === undefined ? {} : { jackpotTargetFront: front }), ...(back === undefined ? {} : { jackpotTargetBack: back }) });
 const holes = [3, 5, 13, 17];
 
-test("Jackpot defaults off and requires exactly two Front and two Back blind holes", () => {
-  assert.deepEqual(defaultJackpotSettings(), { enabled: false, mode: "blind-hole", blindHoles: [], locked: false, revealed: false });
+test("Jackpot defaults off with two holes per nine and accepts independent counts from 1 to 9", () => {
+  assert.deepEqual(defaultJackpotSettings().blindHoleCounts, { front: 2, back: 2 });
+  assert.equal(defaultJackpotSettings().enabled, false);
   assert.equal(isValidBlindHoles(holes), true);
-  assert.equal(isValidBlindHoles([1, 2, 3, 13]), false);
+  for (const [front, back] of [[1, 1], [1, 2], [2, 1], [2, 2], [3, 3], [3, 2], [9, 8], [9, 9]]) {
+    const out = Array.from({ length: front }, (_, index) => index + 1);
+    const inside = Array.from({ length: back }, (_, index) => index + 10);
+    assert.equal(isValidBlindHoles([...out, ...inside], { front, back }), true);
+    assert.equal(isValidBlindHoles([...out.slice(1), ...inside], { front, back }), false);
+  }
+  assert.equal(isValidBlindHoles([1, 2, 3, 13], { front: 2, back: 2 }), false);
   assert.equal(isValidBlindHoles([1, 2, 12, 12]), false);
+  assert.equal(isValidBlindHoles([1, 0, 10]), false);
+  assert.equal(isValidBlindHoles([1, 19]), false);
+});
+
+test("reducing counts preserves prior picks, lock rejects incomplete picks, and reveal preserves the locked selection", () => {
+  const draft = { ...defaultJackpotSettings(), enabled: true };
+  const h5 = toggleBlindHole(draft, "front", 5);
+  const twoOut = toggleBlindHole(h5, "front", 6);
+  assert.strictEqual(changeBlindHoleCount(twoOut, "front", 1), twoOut);
+  assert.strictEqual(toggleBlindHole(twoOut, "front", 7), twoOut);
+  assert.strictEqual(toggleBlindHole(twoOut, "back", 4), twoOut);
+  assert.strictEqual(revealBlindHoles(twoOut), twoOut);
+  assert.strictEqual(lockBlindHoles(twoOut), twoOut);
+  const cleared = toggleBlindHole(twoOut, "front", 6);
+  const oneEach = changeBlindHoleCount(changeBlindHoleCount(cleared, "front", 1), "back", 1);
+  const locked = lockBlindHoles(toggleBlindHole(oneEach, "back", 18));
+  assert.deepEqual(locked.blindHoles, [5, 18]);
+  assert.equal(locked.locked, true);
+  assert.equal(locked.revealed, false);
+  assert.strictEqual(changeBlindHoleCount(locked, "front", 2), locked);
+  assert.strictEqual(toggleBlindHole(locked, "front", 5), locked);
+  assert.deepEqual(revealBlindHoles(locked), { ...locked, revealed: true });
+});
+
+test("Gading Raya H5 and H18 substitute only those holes and retain delta, DIS and ranking", () => {
+  const course = loadCourseCatalog().find(({ name }) => name.includes("Gading Raya"));
+  assert.ok(course?.pars);
+  const gadingPars = course.pars;
+  const scores = gadingPars.map((par) => par + 1);
+  scores[4] += 3;
+  scores[17] += 4;
+  const frontFinal = gadingPars.slice(0, 9).reduce((sum, par) => sum + par, 8);
+  const backFinal = gadingPars.slice(9).reduce((sum, par) => sum + par, 8);
+  const roster = [player("Exact", scores, frontFinal, backFinal), player("Above", scores, frontFinal - 1, backFinal - 1),
+    player("Dis", scores, frontFinal + 1, backFinal + 1)];
+  for (const [side, expected] of [["front", frontFinal], ["back", backFinal]] as const) {
+    const results = calculateJackpotResults(roster, gadingPars, [5, 18], side);
+    assert.deepEqual(results.map(({ final, delta, result, rank }) => [final, delta, result, rank]),
+      [[expected, 0, "ELIGIBLE", 1], [expected, 1, "ELIGIBLE", 2], [expected, -1, "DIS", null]]);
+  }
+  assert.equal(calculateJackpotResults(roster, gadingPars, [1, 2, 5, 10, 18], "front")[0].final, frontFinal - 2);
+  assert.equal(calculateJackpotResults(roster, gadingPars, [1, 2, 5, 10, 18], "back")[0].final, backFinal - 1);
 });
 
 test("Blind-hole PAR substitution affects only Jackpot calculations", () => {

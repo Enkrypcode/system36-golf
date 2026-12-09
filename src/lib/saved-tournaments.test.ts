@@ -23,7 +23,7 @@ const state: SavedTournament = {
   handicapAwardMode: "nett-only", system36AwardMode: "gross-nett",
   handicapNettTieBreakMethod: "countback", system36NettTieBreakMethod: "lower-handicap",
   nettTieBreakMethod: "countback", pairingGroups: { 1: ["7A", "8B"] },
-  jackpot: { enabled: true, mode: "manual", blindHoles: [1, 2, 10, 11], locked: true, revealed: false },
+  jackpot: { enabled: true, mode: "manual", blindHoles: [1, 2, 10, 11], blindHoleCounts: { front: 2, back: 2 }, locked: true, revealed: false },
   novelties: [{ id: "novelty-1", type: "NTTP", playerId: player.id, hole: 3, distance: "1.5" }],
 };
 

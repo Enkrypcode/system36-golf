@@ -4,8 +4,9 @@ import { calculateJackpotResults } from "./jackpot.ts";
 import { blankPlayer } from "./player-removal.ts";
 import {
   completedHoles, firstUnfilledHole, holePar, keypadOptions, moreScoreOptions,
-  nextRosterPlayer, strokesForGolfTerm, writeHoleScore,
+  nextRosterPlayer, parseQuickInputMode, previewScoreSwap, strokesForGolfTerm, writeHoleScore, writeScorecard,
 } from "./quick-score-entry.ts";
+import { clearScoreValues } from "./score-clipboard.ts";
 import { parseSavedTournament, serializeTournament, type SavedTournament } from "./tournament-storage.ts";
 import { calculateTournamentWinners, type WinnerOptions } from "./winner-engine.ts";
 
@@ -25,12 +26,12 @@ test("Golf Terms use the selected hole PAR and reject missing PAR or impossible 
   assert.deepEqual(moreScoreOptions("golf", null), []);
 });
 
-test("keypads cover valid strokes and only the current PAR is highlighted in Numbers", () => {
+test("keypads cover valid strokes and only the current PAR is highlighted in Strokes", () => {
   for (const par of [3, 4, 5, 6, null]) {
-    const options = keypadOptions("numbers", par);
+    const options = keypadOptions("strokes", par);
     assert.deepEqual(options.map(({ strokes }) => strokes), [2, 3, 4, 5, 6, 7, 8, 9]);
     assert.deepEqual(options.filter(({ tone }) => tone === "par").map(({ strokes }) => strokes), par === null ? [] : [par]);
-    assert.deepEqual(moreScoreOptions("numbers", par).map(({ strokes }) => strokes), [1, 10, 11, 12, 13, 14, 15]);
+    assert.deepEqual(moreScoreOptions("strokes", par).map(({ strokes }) => strokes), [1, 10, 11, 12, 13, 14, 15]);
     if (par !== null) {
       const values = [...keypadOptions("golf", par), ...moreScoreOptions("golf", par)].map(({ strokes }) => strokes as number);
       assert.deepEqual([...new Set(values)].sort((a, b) => a - b), Array.from({ length: 15 }, (_, index) => index + 1));
@@ -39,7 +40,65 @@ test("keypads cover valid strokes and only the current PAR is highlighted in Num
   assert.ok(moreScoreOptions("golf", 3).every(({ label }) => label !== "Albatross"));
   assert.deepEqual(moreScoreOptions("golf", 4).find(({ label }) => label === "Albatross"), { label: "Albatross", strokes: 1 });
   assert.deepEqual(moreScoreOptions("golf", 5).find(({ label }) => label === "Albatross"), { label: "Albatross", strokes: 2 });
-  assert.equal(keypadOptions("golf", 4)[3].strokes, keypadOptions("numbers", 4)[3].strokes);
+  assert.equal(keypadOptions("golf", 4)[3].strokes, keypadOptions("strokes", 4)[3].strokes);
+});
+
+test("To Par reproduces Golf Terms and Strokes, including a zero relative score and valid MORE options", () => {
+  assert.equal(parseQuickInputMode("numbers"), "strokes");
+  assert.equal(parseQuickInputMode("strokes"), "strokes");
+  assert.equal(parseQuickInputMode("relative"), "relative");
+  assert.equal(parseQuickInputMode("unknown"), "golf");
+  for (const par of [3, 4, 5]) {
+    const relative = keypadOptions("relative", par);
+    assert.deepEqual(relative.map(({ label }) => label), ["-2", "-1", "0", "1", "2", "3", "4", "5"]);
+    assert.deepEqual(relative.filter(({ tone }) => tone === "par"), [{ label: "0", strokes: par, tone: "par" }]);
+    assert.equal(relative[3].strokes, keypadOptions("strokes", par).find(({ strokes }) => strokes === par + 1)?.strokes);
+    assert.deepEqual(relative.map(({ strokes }) => strokes), keypadOptions("golf", par).map(({ strokes }) => strokes));
+    const more = moreScoreOptions("relative", par);
+    assert.ok(more.every(({ strokes, label }) => Number(label) + par === strokes && strokes >= 1 && strokes <= 15));
+    assert.ok(!more.some(({ label }) => label === "-3" && par === 3));
+    assert.equal(new Set([...relative, ...more].map(({ strokes }) => strokes)).size, 15);
+  }
+  assert.ok(keypadOptions("relative", null).every(({ strokes }) => strokes === null));
+  assert.deepEqual(moreScoreOptions("relative", null), []);
+  assert.ok(keypadOptions("strokes", null).every(({ strokes }) => strokes !== null));
+});
+
+test("swap maps both nines, preserves blanks and rejects impossible relative conversions", () => {
+  const pars = [5, 4, 3, 5, 4, 4, 4, 4, 4, 3, 5, 4, 4, 4, 4, 4, 4, 4];
+  const scores = pars.map<number | null>((par, hole) => par + (hole < 9 ? -1 : 2));
+  scores[7] = null;
+  const direct = previewScoreSwap(scores, pars, "strokes");
+  assert.deepEqual(direct, { scores: [...scores.slice(9), ...scores.slice(0, 9)], issues: [] });
+  assert.equal(direct.scores.reduce<number>((sum, score) => sum + (score ?? 0), 0), scores.reduce<number>((sum, score) => sum + (score ?? 0), 0));
+  const relative = previewScoreSwap(scores, pars, "relative");
+  assert.deepEqual(relative, { scores: pars.map((par, hole) => hole === 16 ? null : par + (hole < 9 ? 2 : -1)), issues: [] });
+  const invalid = [...scores];
+  invalid[0] = 1;
+  invalid[9] = 15;
+  assert.deepEqual(previewScoreSwap(invalid, pars, "relative").issues, ["H10 → H1: 17 strokes is outside 1–15.", "H1 → H10: -1 strokes is outside 1–15."]);
+  assert.match(previewScoreSwap(scores, [0, ...pars.slice(1)], "relative").issues.join(" "), /H10 → H1: PAR is unavailable/);
+  assert.deepEqual(previewScoreSwap(scores, [], "strokes"), direct);
+});
+
+test("bulk edits and their undo compare all values and preserve other rounds, players and metadata", () => {
+  const player = { ...blankPlayer("a"), name: "Ari", pairing: "7A", handicap: 12, awardCategory: "A", jackpotTargetFront: 36, jackpotTargetBack: 37,
+    scores: Array.from({ length: 18 }, (_, hole) => hole % 2 ? null : 3 + (hole % 4)) };
+  const otherPlayer = blankPlayer("b");
+  const original = { 1: [player, otherPlayer], 2: [{ ...player, scores: Array(18).fill(4) }] };
+  const blank = clearScoreValues(player.scores);
+  const swapped = previewScoreSwap(player.scores, [], "strokes").scores;
+  for (const values of [blank, swapped]) {
+    const edited = writeScorecard(original, 1, player.id, values, player.scores);
+    assert.deepEqual(edited[1][0], { ...player, scores: values });
+    assert.equal(edited[1][1], otherPlayer);
+    assert.equal(edited[2], original[2]);
+    assert.deepEqual(writeScorecard(edited, 1, player.id, player.scores, values), original);
+    const conflict = writeHoleScore(edited, 1, player.id, 0, 9);
+    assert.strictEqual(writeScorecard(conflict, 1, player.id, player.scores, values), conflict);
+  }
+  const empty = writeScorecard(original, 1, player.id, blank, player.scores);
+  assert.equal(calculateTournamentWinners([{ id: 1, pars: Array(18).fill(4), players: empty[1] }], 1, []).eligible.length, 0);
 });
 
 test("score changes, clears and restores affect only the selected player's hole in the selected round", () => {

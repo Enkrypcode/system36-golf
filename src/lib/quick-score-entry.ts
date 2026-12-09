@@ -2,7 +2,14 @@ import { isHoleScore, MAX_HOLE_SCORE, type Player } from "./scoring.ts";
 import type { ScoresByRound } from "./player-removal.ts";
 
 export const holeIndexes = Array.from({ length: 18 }, (_, index) => index);
-export type ScoreInputMode = "golf" | "numbers";
+export type ScoreInputMode = "golf" | "strokes" | "relative";
+export type SwapMethod = "strokes" | "relative";
+type Scorecard = Player["scores"];
+
+export function parseQuickInputMode(value: string | null): ScoreInputMode {
+  if (value === "numbers" || value === "strokes") return "strokes";
+  return value === "relative" ? "relative" : "golf";
+}
 
 const golfTerms = [
   ["EAGLE", -2, "under"],
@@ -26,19 +33,24 @@ export function strokesForGolfTerm(par: number | null, difference: number) {
 }
 
 export function keypadOptions(mode: ScoreInputMode, par: number | null) {
-  return mode === "golf"
-    ? golfTerms.map(([label, difference, tone]) => ({ label, strokes: strokesForGolfTerm(par, difference), tone }))
-    : Array.from({ length: 8 }, (_, index) => {
-        const strokes = index + 2;
-        return { label: String(strokes), strokes, tone: strokes === par ? "par" : "neutral" };
-      });
+  if (mode === "strokes") return Array.from({ length: 8 }, (_, index) => {
+    const strokes = index + 2;
+    return { label: String(strokes), strokes, tone: strokes === par ? "par" : "neutral" };
+  });
+  return golfTerms.map(([label, difference, tone]) => ({
+    label: mode === "relative" ? String(difference) : label,
+    strokes: strokesForGolfTerm(par, difference), tone,
+  }));
 }
 
 export function moreScoreOptions(mode: ScoreInputMode, par: number | null) {
   const values = Array.from({ length: MAX_HOLE_SCORE }, (_, index) => index + 1);
-  if (mode === "numbers") return values.filter((strokes) => strokes === 1 || strokes >= 10)
+  if (mode === "strokes") return values.filter((strokes) => strokes === 1 || strokes >= 10)
     .map((strokes) => ({ label: String(strokes), strokes }));
-  if (par === null) return [];
+  if (par === null || holePar(par) === null) return [];
+  if (mode === "relative") return values
+    .filter((strokes) => strokes - par < -2 || strokes - par > 5)
+    .map((strokes) => ({ label: String(strokes - par), strokes }));
 
   return [
     { label: "Hole in One", strokes: 1 },
@@ -48,6 +60,41 @@ export function moreScoreOptions(mode: ScoreInputMode, par: number | null) {
     ...values.filter((strokes) => strokes >= par + 6)
       .map((strokes) => ({ label: `+${strokes - par}`, strokes })),
   ];
+}
+
+export function previewScoreSwap(scores: Scorecard, pars: number[], method: SwapMethod) {
+  const issues: string[] = [];
+  const swapped = holeIndexes.map((destination) => {
+    const source = (destination + 9) % 18;
+    const score = scores[source] ?? null;
+    if (score === null || method === "strokes") return score;
+    const sourcePar = holePar(pars[source]);
+    const destinationPar = holePar(pars[destination]);
+    const holes = `H${source + 1} → H${destination + 1}`;
+    if (sourcePar === null || destinationPar === null) {
+      issues.push(`${holes}: PAR is unavailable.`);
+      return null;
+    }
+    const value = destinationPar + score - sourcePar;
+    if (!isHoleScore(value)) {
+      issues.push(`${holes}: ${value} strokes is outside 1–${MAX_HOLE_SCORE}.`);
+      return null;
+    }
+    return value;
+  });
+  return { scores: swapped, issues };
+}
+
+export function scorecardsEqual(left: Scorecard, right: Scorecard) {
+  return left.length === right.length && left.every((value, hole) => value === right[hole]);
+}
+
+export function writeScorecard(roundScores: ScoresByRound, roundId: number, playerId: string, scores: Scorecard, expected: Scorecard): ScoresByRound {
+  const players = roundScores[roundId];
+  const player = players?.find(({ id }) => id === playerId);
+  if (!player || scores.length !== 18 || !holeIndexes.every((hole) => scores[hole] === null || isHoleScore(scores[hole]))
+    || !scorecardsEqual(player.scores, expected) || scorecardsEqual(player.scores, scores)) return roundScores;
+  return { ...roundScores, [roundId]: players.map((item) => item === player ? { ...player, scores: [...scores] } : item) };
 }
 
 export const completedHoles = (player: Player) => player.scores.filter(isHoleScore).length;

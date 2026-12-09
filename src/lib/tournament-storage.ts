@@ -2,7 +2,7 @@ import { isHoleScore, type AwardMode, type NettTieBreakMethod, type Player, type
 import { isFlightName, whsFlightDefinitions, type WhsFlightDefinition, type WhsFlightFormat } from "./whs-roster.ts";
 import type { ScoringCourse } from "./course-catalog.ts";
 import { isNoveltyEntry, type NoveltyEntry } from "./novelties.ts";
-import { defaultJackpotSettings, isValidBlindHoles, normalizeBlindHoles, type JackpotSettings } from "./jackpot.ts";
+import { defaultJackpotSettings, holesFromNine, isBlindHoleCount, isValidBlindHoles, normalizeBlindHoles, type JackpotSettings } from "./jackpot.ts";
 
 export const TOURNAMENT_STORAGE_KEY = "system36:tournament:v1";
 
@@ -53,11 +53,21 @@ export function parseSavedTournament(raw: string | null): SavedTournament | null
     if ((value.whsFlights!==undefined || value.whsFlightFormat==="CUSTOM") && !whsFlights) return null;
     const flightLabels = new Map(whsFlights?.map(({id,name})=>[id,name]));
     const jackpot = (() : JackpotSettings => {
-      if (!isObject(value.jackpot) || value.jackpot.enabled !== true) return defaultJackpotSettings();
+      if (!isObject(value.jackpot) || typeof value.jackpot.enabled !== "boolean") return defaultJackpotSettings();
       const mode = value.jackpot.mode === "manual" ? "manual" : "blind-hole";
-      const holes = Array.isArray(value.jackpot.blindHoles) && value.jackpot.blindHoles.every((hole) => typeof hole === "number") ? normalizeBlindHoles(value.jackpot.blindHoles as number[]) : [];
-      const locked = value.jackpot.locked === true && isValidBlindHoles(holes);
-      return { enabled: true, mode, blindHoles: holes, locked, revealed: locked && value.jackpot.revealed === true };
+      const rawHoles = Array.isArray(value.jackpot.blindHoles) && value.jackpot.blindHoles.every((hole) => typeof hole === "number")
+        ? value.jackpot.blindHoles as number[] : [];
+      const blindHoles = normalizeBlindHoles(rawHoles);
+      const counts = value.jackpot.blindHoleCounts;
+      const completeLegacyLock = counts === undefined && value.jackpot.locked === true && isValidBlindHoles(rawHoles);
+      const fallbackCount = (side: "front" | "back") => Math.max(completeLegacyLock ? 1 : 2, holesFromNine(blindHoles, side).length);
+      const blindHoleCounts = {
+        front: isObject(counts) && isBlindHoleCount(counts.front) ? counts.front : fallbackCount("front"),
+        back: isObject(counts) && isBlindHoleCount(counts.back) ? counts.back : fallbackCount("back"),
+      };
+      const validCounts = counts === undefined || (isObject(counts) && isBlindHoleCount(counts.front) && isBlindHoleCount(counts.back));
+      const locked = value.jackpot.locked === true && validCounts && isValidBlindHoles(rawHoles, blindHoleCounts);
+      return { enabled: value.jackpot.enabled, mode, blindHoles, blindHoleCounts, locked, revealed: locked && value.jackpot.revealed === true };
     })();
     const overallAwards = value.overallAwards !== false;
     const savedAdditionalNettAwards = Number.isInteger(value.additionalNettAwards) && (value.additionalNettAwards as number) >= 0 && (value.additionalNettAwards as number) <= 3 ? value.additionalNettAwards as number : undefined;

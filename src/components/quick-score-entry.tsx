@@ -2,15 +2,19 @@
 
 import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { strokeTotals, type Player } from "@/lib/scoring";
+import { QuickScoreCardConfirmation } from "@/components/quick-score-card-confirmation";
 import {
   completedHoles, firstUnfilledHole, holeIndexes, holePar, keypadOptions, moreScoreOptions,
-  nextRosterPlayer, type ScoreInputMode,
+  nextRosterPlayer, parseQuickInputMode, scorecardsEqual, type ScoreInputMode,
 } from "@/lib/quick-score-entry";
 
 export type QuickRosterRow = { player: Player; originalIndex: number };
 export type SaveStatus = "saving" | "saved" | "failed";
 type Cursor = { playerId: string; hole: number };
-type ScoreEdit = { hole: number; previous: number | null; value: number | null };
+type ScoreEdit =
+  | { kind: "hole"; hole: number; previous: number | null; value: number | null }
+  | { kind: "card"; hole: number; previous: Player["scores"]; value: Player["scores"] };
+type CardAction = { kind: "swap" | "clear"; playerId: string; scores: Player["scores"] };
 
 type Props = {
   rows: QuickRosterRow[];
@@ -20,6 +24,7 @@ type Props = {
   saveStatus: SaveStatus;
   onRetrySave: () => void;
   onWriteScore: (playerId: string, hole: number, value: number | null, expected: number | null) => void;
+  onWriteScorecard: (playerId: string, scores: Player["scores"], expected: Player["scores"]) => void;
   onContinue: () => void;
 };
 
@@ -28,20 +33,23 @@ const displayName = ({ player, originalIndex }: QuickRosterRow) => player.name.t
 const saveLabel = { saving: "Saving…", saved: "Saved", failed: "Save failed" };
 
 function initialInputMode(): ScoreInputMode {
-  try { if (window.localStorage.getItem(inputModeKey) === "numbers") return "numbers"; } catch { /* Session defaults still work. */ }
+  try { return parseQuickInputMode(window.localStorage.getItem(inputModeKey)); } catch { /* Session defaults still work. */ }
   return "golf";
 }
 
-export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveStatus, onRetrySave, onWriteScore, onContinue }: Props) {
+export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveStatus, onRetrySave, onWriteScore, onWriteScorecard, onContinue }: Props) {
   const [cursor, setCursor] = useState<Cursor | null>(null);
   const [mode, setMode] = useState(initialInputMode);
   const [more, setMore] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [cardAction, setCardAction] = useState<CardAction | null>(null);
   const [history, setHistory] = useState(() => new Map<string, ScoreEdit[]>());
   const dialogRef = useRef<HTMLDialogElement>(null);
   const handledCursor = useRef<Cursor | null>(null);
   const pointerCursors = useRef(new Map<number, Cursor>());
   const keypadRef = useRef<HTMLDivElement>(null);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
+  const actionsButtonRef = useRef<HTMLButtonElement>(null);
   const open = cursor !== null;
 
   useLayoutEffect(() => {
@@ -58,15 +66,20 @@ export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveSt
   const selectPlayer = (player: Player) => {
     setCursor({ playerId: player.id, hole: firstUnfilledHole(player) ?? 0 });
     setMore(false);
+    setActionsOpen(false);
+    setCardAction(null);
   };
   const close = () => {
     setCursor(null);
     setMore(false);
+    setActionsOpen(false);
+    setCardAction(null);
     pointerCursors.current.clear();
   };
   const chooseMode = (next: ScoreInputMode) => {
     setMode(next);
     setMore(false);
+    setCursor((active) => active && { ...active });
     try { window.localStorage.setItem(inputModeKey, next); } catch { /* Keep the preference for this visit. */ }
   };
   const activeRow = rows.find(({ player }) => player.id === cursor?.playerId);
@@ -79,11 +92,14 @@ export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveSt
   const totals = player && strokeTotals(player.scores);
   const hole = cursor?.hole ?? 0;
   const par = holePar(pars[hole]);
-  const unavailable = mode === "golf" && par === null;
+  const unavailable = mode !== "strokes" && par === null;
   const previousScore = player?.scores[hole] ?? null;
   const edits = player && history.get(player.id);
   const lastEdit = edits?.at(-1);
-  const canUndo = !!lastEdit && player?.scores[lastEdit.hole] === lastEdit.value;
+  const canUndo = !!player && !!lastEdit && (lastEdit.kind === "card"
+    ? scorecardsEqual(player.scores, lastEdit.value)
+    : player.scores[lastEdit.hole] === lastEdit.value);
+  const staleCardAction = !!cardAction && (!player || player.id !== cardAction.playerId || !scorecardsEqual(player.scores, cardAction.scores));
 
   const goToHole = (nextHole: number) => {
     if (!cursor) return;
@@ -94,7 +110,7 @@ export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveSt
     if (!cursor || !player || handledCursor.current === cursor) return;
     handledCursor.current = cursor;
     if (value !== previousScore) {
-      setHistory(new Map(history).set(player.id, [...(edits ?? []), { hole, previous: previousScore, value }]));
+      setHistory(new Map(history).set(player.id, [...(edits ?? []), { kind: "hole", hole, previous: previousScore, value }]));
       onWriteScore(player.id, hole, value, previousScore);
     }
     goToHole(value === null ? hole : Math.min(hole + 1, 17));
@@ -112,8 +128,28 @@ export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveSt
     if (!cursor || !player || !edits || !lastEdit || !canUndo || handledCursor.current === cursor) return;
     handledCursor.current = cursor;
     setHistory(new Map(history).set(player.id, edits.slice(0, -1)));
-    onWriteScore(player.id, lastEdit.hole, lastEdit.previous, lastEdit.value);
+    if (lastEdit.kind === "card") onWriteScorecard(player.id, lastEdit.previous, lastEdit.value);
+    else onWriteScore(player.id, lastEdit.hole, lastEdit.previous, lastEdit.value);
     goToHole(lastEdit.hole);
+  };
+  const beginCardAction = (kind: CardAction["kind"]) => {
+    if (!player?.scores.some((score) => score !== null)) return;
+    setActionsOpen(false);
+    setCardAction({ kind, playerId: player.id, scores: player.scores });
+  };
+  const closeCardAction = () => {
+    setCardAction(null);
+    requestAnimationFrame(() => actionsButtonRef.current?.focus({ preventScroll: true }));
+  };
+  const confirmCardAction = (value: Player["scores"]) => {
+    if (!cursor || !player || !cardAction || staleCardAction || handledCursor.current === cursor) return;
+    handledCursor.current = cursor;
+    if (!scorecardsEqual(cardAction.scores, value)) {
+      setHistory(new Map(history).set(player.id, [...(edits ?? []), { kind: "card", hole, previous: cardAction.scores, value }]));
+      onWriteScorecard(player.id, value, cardAction.scores);
+    }
+    goToHole(cardAction.kind === "clear" ? 0 : hole);
+    closeCardAction();
   };
   const closeMore = () => {
     setMore(false);
@@ -145,7 +181,12 @@ export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveSt
     ) : <p className="no-player-found">{allComplete ? "All scorecards completed" : "No players match these filters."}</p>}
 
     <dialog ref={dialogRef} className="quick-score-dialog" aria-labelledby="quick-score-player"
-      onCancel={(event) => { event.preventDefault(); if (more) closeMore(); else close(); }}>
+      onCancel={(event) => {
+        event.preventDefault();
+        if (actionsOpen) { setActionsOpen(false); actionsButtonRef.current?.focus(); }
+        else if (more) closeMore();
+        else close();
+      }}>
       <header className="quick-score-header">
         <div>
           <h2 id="quick-score-player">{activeRow ? displayName(activeRow) : "Quick Score Entry"}</h2>
@@ -153,6 +194,14 @@ export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveSt
         </div>
         <div className="quick-score-header-actions">
           <span className={`autosave-status ${saveStatus}`} role="status">{saveLabel[saveStatus]}</span>
+          {player && <div className="quick-card-actions">
+            <button ref={actionsButtonRef} type="button" className="quick-score-close quick-card-menu-toggle" aria-label="Scorecard actions"
+              aria-expanded={actionsOpen} aria-controls="quick-card-actions-panel" onClick={() => setActionsOpen(!actionsOpen)}>⋯</button>
+            <div id="quick-card-actions-panel" className="quick-card-actions-panel" hidden={!actionsOpen}>
+              <button type="button" disabled={!totals?.gross} onClick={() => beginCardAction("swap")}><span aria-hidden="true">⇄</span> Swap OUT &amp; IN</button>
+              <button type="button" disabled={!totals?.gross} onClick={() => beginCardAction("clear")}>Clear All Scores</button>
+            </div>
+          </div>}
           <button type="button" className="quick-score-close" aria-label="Close Quick Entry" onClick={close}>×</button>
         </div>
       </header>
@@ -198,7 +247,8 @@ export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveSt
           <div className="quick-score-controls">
             <div className="quick-segmented" role="group" aria-label="Score input mode">
               <button type="button" aria-pressed={mode === "golf"} onClick={() => chooseMode("golf")}>Golf Terms</button>
-              <button type="button" aria-pressed={mode === "numbers"} onClick={() => chooseMode("numbers")}>Numbers</button>
+              <button type="button" aria-pressed={mode === "strokes"} onClick={() => chooseMode("strokes")}>Strokes</button>
+              <button type="button" aria-pressed={mode === "relative"} onClick={() => chooseMode("relative")}>To Par</button>
             </div>
             {rows.length > 1 && <select className="quick-player-select" aria-label="Switch player" value="" onChange={(event) => {
               const selected = rows.find(({ player }) => player.id === event.target.value);
@@ -208,7 +258,7 @@ export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveSt
               {visibleRows.filter((row) => row.player.id !== player.id).map((row) => <option value={row.player.id} key={row.player.id}>{displayName(row)}</option>)}
             </select>}
           </div>
-          {unavailable && <p className="quick-score-message quick-par-message">PAR unavailable. Use Numbers mode.</p>}
+          {unavailable && <p className="quick-score-message quick-par-message">PAR unavailable. Use Strokes mode.</p>}
           <div className="quick-keypad" data-mode={mode} ref={keypadRef} role="group" aria-label={more ? "More scores" : "Score keypad"}
             onPointerDownCapture={(event) => pointerCursors.current.set(event.pointerId, cursor)}
             onPointerCancel={(event) => pointerCursors.current.delete(event.pointerId)}
@@ -238,5 +288,7 @@ export function QuickScoreEntry({ rows, incompleteOnly, pars, roundLabel, saveSt
         </footer>
       </>)}
     </dialog>
+    {cardAction && <QuickScoreCardConfirmation action={cardAction.kind} playerName={activeRow ? displayName(activeRow) : "Player"}
+      roundLabel={roundLabel} scores={cardAction.scores} pars={pars} stale={staleCardAction} onCancel={closeCardAction} onConfirm={confirmCardAction} />}
   </>;
 }

@@ -20,7 +20,7 @@ const saved: SavedTournament = {
   nettTieBreakMethod: "lower-handicap",
   system36NettTieBreakMethod: "lower-handicap",
   handicapNettTieBreakMethod: "lower-handicap",
-  jackpot: { enabled: true, mode: "blind-hole", blindHoles: [3, 5, 13, 17], locked: true, revealed: false },
+  jackpot: { enabled: true, mode: "blind-hole", blindHoles: [3, 5, 13, 17], blindHoleCounts: { front: 2, back: 2 }, locked: true, revealed: false },
 };
 
 test("saved tournament state round-trips without derived scoring data", () => {
@@ -62,7 +62,7 @@ test("Jackpot settings and targets persist, while older tournaments default to J
   assert.equal(restored?.tournamentScores[1][0].jackpotManualNett, 68);
   const older = { ...saved } as Record<string, unknown>;
   delete older.jackpot;
-  assert.deepEqual(parseSavedTournament(JSON.stringify(older))?.jackpot, { enabled: false, mode: "blind-hole", blindHoles: [], locked: false, revealed: false });
+  assert.deepEqual(parseSavedTournament(JSON.stringify(older))?.jackpot, { enabled: false, mode: "blind-hole", blindHoles: [], blindHoleCounts: { front: 2, back: 2 }, locked: false, revealed: false });
 });
 test("Split 9-Hole format persists as a Handicap tournament format", () => {
   const splitNine = { ...saved, tournamentFormat: "split9" as const, handicapNettTieBreakMethod: "countback" as const };
@@ -96,7 +96,7 @@ test("zero Flights with no boundaries and disabled Overall Awards persist", () =
 });
 
 test("Manual Jackpot mode and all manual operator values persist", () => {
-  const manual = { ...saved, jackpot: { enabled: true, mode: "manual" as const, blindHoles: [3, 5, 13, 17], locked: true, revealed: false } };
+  const manual = { ...saved, jackpot: { enabled: true, mode: "manual" as const, blindHoles: [3, 5, 13, 17], blindHoleCounts: { front: 2, back: 2 }, locked: true, revealed: false } };
   const restored = parseSavedTournament(serializeTournament(manual));
   assert.equal(restored?.jackpot?.mode, "manual");
   assert.deepEqual(restored?.jackpot?.blindHoles, [3, 5, 13, 17]);
@@ -112,4 +112,20 @@ test("Additional Nett Awards persist for an Overall, zero-flight tournament", ()
   assert.equal(restored?.overallAwards, true);
   assert.equal(restored?.flights, 0);
   assert.equal(restored?.additionalNettAwards, 3);
+});
+test("flexible Blind Hole settings survive storage and infer counts for legacy tournaments", () => {
+  const flexible = { ...saved.jackpot!, blindHoles: [5, 18], blindHoleCounts: { front: 1, back: 1 }, revealed: true };
+  const restore = (jackpot: unknown) => parseSavedTournament(JSON.stringify({ ...saved, jackpot }))?.jackpot;
+  assert.deepEqual(restore(flexible), flexible);
+  assert.deepEqual(restore({ ...flexible, enabled: false }), { ...flexible, enabled: false });
+  assert.deepEqual(restore({ ...flexible, blindHoleCounts: undefined }), flexible);
+  assert.deepEqual(restore({ ...saved.jackpot!, blindHoleCounts: undefined }), saved.jackpot);
+  const draft = restore({ ...flexible, blindHoles: [5], locked: false, blindHoleCounts: undefined });
+  assert.deepEqual(draft?.blindHoles, [5]);
+  assert.deepEqual(draft?.blindHoleCounts, { front: 2, back: 2 });
+  for (const blindHoles of [[5], [5, 18, 18], [5, 19]]) {
+    const recovered = restore({ ...flexible, blindHoles });
+    assert.equal(recovered?.locked, false);
+    assert.equal(recovered?.revealed, false);
+  }
 });

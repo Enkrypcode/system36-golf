@@ -189,7 +189,7 @@
   .quick-par-message { order: 4; }
   .quick-keypad { order: 5; }
   .quick-keypad button { min-height: clamp(56px, 10dvh, 88px); }
-  .quick-keypad[data-mode="numbers"] button:not(.quick-keypad-more) { font-size: clamp(23px, 7vw, 31px); }
+  .quick-keypad:is([data-mode="strokes"], [data-mode="relative"]) button:not(.quick-keypad-more) { font-size: clamp(23px, 7vw, 31px); }
   .quick-hole-progress button { min-height: 39px; }
   .quick-score-footer { position: static; margin-top: 0; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
 }

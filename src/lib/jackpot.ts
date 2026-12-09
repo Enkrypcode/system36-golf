@@ -1,11 +1,14 @@
 import type { Player } from "./scoring.ts";
 
 export type JackpotMode = "blind-hole" | "manual";
+export type BlindHoleSide = "front" | "back";
+export type BlindHoleCounts = Record<BlindHoleSide, number>;
 
 export type JackpotSettings = {
   enabled: boolean;
   mode: JackpotMode;
   blindHoles: number[];
+  blindHoleCounts: BlindHoleCounts;
   locked: boolean;
   revealed: boolean;
 };
@@ -21,19 +24,50 @@ export type JackpotResult = {
   excluded?: boolean;
 };
 
-export const defaultJackpotSettings = (): JackpotSettings => ({ enabled: false, mode: "blind-hole", blindHoles: [], locked: false, revealed: false });
+export const defaultJackpotSettings = (): JackpotSettings => ({
+  enabled: false, mode: "blind-hole", blindHoles: [], blindHoleCounts: { front: 2, back: 2 }, locked: false, revealed: false,
+});
 
 const isHole = (hole: number) => Number.isInteger(hole) && hole >= 1 && hole <= 18;
+export const isBlindHoleCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 9;
+export const holesFromNine = (holes: number[], side: BlindHoleSide) =>
+  holes.filter((hole) => isHole(hole) && (side === "front" ? hole <= 9 : hole > 9));
 
-export function isValidBlindHoles(holes: number[]) {
-  const unique = new Set(holes);
-  return holes.length === 4 && unique.size === 4 && holes.every(isHole)
-    && holes.filter((hole) => hole <= 9).length === 2
-    && holes.filter((hole) => hole >= 10).length === 2;
+export function isValidBlindHoles(holes: number[], counts?: BlindHoleCounts) {
+  if (new Set(holes).size !== holes.length || !holes.every(isHole)) return false;
+  const front = holesFromNine(holes, "front").length;
+  const back = holesFromNine(holes, "back").length;
+  return isBlindHoleCount(front) && isBlindHoleCount(back)
+    && (!counts || (front === counts.front && back === counts.back));
 }
 
 export function normalizeBlindHoles(holes: number[]) {
   return Array.from(new Set(holes.filter(isHole))).sort((left, right) => left - right);
+}
+
+export function changeBlindHoleCount(settings: JackpotSettings, side: BlindHoleSide, count: number): JackpotSettings {
+  if (settings.locked || !isBlindHoleCount(count) || holesFromNine(settings.blindHoles, side).length > count) return settings;
+  return { ...settings, blindHoleCounts: { ...settings.blindHoleCounts, [side]: count } };
+}
+
+export function toggleBlindHole(settings: JackpotSettings, side: BlindHoleSide, hole: number): JackpotSettings {
+  if (settings.locked || !holesFromNine([hole], side).length) return settings;
+  if (settings.blindHoles.includes(hole)) {
+    return { ...settings, blindHoles: settings.blindHoles.filter((selected) => selected !== hole) };
+  }
+  if (holesFromNine(settings.blindHoles, side).length >= settings.blindHoleCounts[side]) return settings;
+  return { ...settings, blindHoles: normalizeBlindHoles([...settings.blindHoles, hole]) };
+}
+
+export function lockBlindHoles(settings: JackpotSettings): JackpotSettings {
+  if (!settings.enabled || settings.locked || !isValidBlindHoles(settings.blindHoles, settings.blindHoleCounts)) return settings;
+  return { ...settings, locked: true, revealed: false };
+}
+
+export function revealBlindHoles(settings: JackpotSettings): JackpotSettings {
+  if (!settings.enabled || !settings.locked || settings.revealed || !isValidBlindHoles(settings.blindHoles, settings.blindHoleCounts)) return settings;
+  return { ...settings, revealed: true };
 }
 
 export function adjustedJackpotTotal(scores: Array<number | null>, pars: number[], holes: number[], section: "front" | "back") {

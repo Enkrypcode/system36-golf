@@ -213,8 +213,8 @@ try {
   await snapshot("after-roster");
   await open();
   await snapshot("after-golf");
-  await press(card + " .quick-score-controls", "Numbers");
-  await snapshot("after-numbers");
+  await press(card + " .quick-score-controls", "Strokes");
+  await snapshot("workflow-strokes");
   await press(card + " .quick-score-controls", "Golf Terms");
   assert.equal(await activeHole(), 1);
   assert.deepEqual(await evaluate(`[...document.querySelectorAll(${literal(keypad + " button")})].map(b => b.textContent)`),
@@ -279,7 +279,7 @@ try {
   assert.equal(await scoreAt(18), "–");
   await chooseHole(4);
   await scoring("DOUBLE");
-  await press(card + " .quick-score-controls", "Numbers");
+  await press(card + " .quick-score-controls", "Strokes");
   assert.deepEqual(await evaluate(`[...document.querySelectorAll(${literal(keypad + " button")})].map(b => b.textContent)`),
     ["2", "3", "4", "5", "6", "7", "8", "9", "MORE"]);
   if (process.env.QUICK_SCORE_SCREENSHOTS) {
@@ -384,8 +384,10 @@ try {
   await click(".round-tabs button:nth-child(2)");
   await open();
   assert.equal(await evaluate(`[...document.querySelectorAll(${literal(keypad + " button")})].every(button => button.disabled)`), true);
-  assert.match(await evaluate(`${element(card + " .quick-score-message")}.textContent`), /Use Numbers mode/);
-  await press(card + " .quick-score-controls", "Numbers");
+  assert.match(await evaluate(`${element(card + " .quick-score-message")}.textContent`), /Use Strokes mode/);
+  await press(card + " .quick-score-controls", "To Par");
+  assert.equal(await evaluate(`[...document.querySelectorAll(${literal(keypad + " button")})].every(button => button.disabled)`), true);
+  await press(card + " .quick-score-controls", "Strokes");
   await evaluate(`window.originalSetItem = Storage.prototype.setItem;
     Storage.prototype.setItem = function(key, value) {
       if (key === ${literal(TOURNAMENT_STORAGE_KEY)}) throw Error("Test storage failure");
@@ -402,7 +404,7 @@ try {
   await click(".round-tabs button:nth-child(2)");
   await open();
   assert.equal(await activeHole(), 2);
-  assert.equal(await evaluate(`${button(card + " .quick-score-controls", "Numbers")}.getAttribute("aria-pressed")`), "true");
+  assert.equal(await evaluate(`${button(card + " .quick-score-controls", "Strokes")}.getAttribute("aria-pressed")`), "true");
   assert.equal(await scoreAt(1), "2");
   await scoring("9");
   await reload();
@@ -411,6 +413,176 @@ try {
   await open();
   assert.equal(await activeHole(), 3, "reloading immediately flushes the pending score");
   assert.equal(await scoreAt(2), "9");
+  await click('[aria-label="Scorecard actions"]');
+  await click(".quick-card-actions-panel button:first-child");
+  await press(".quick-card-confirmation", "Relative to PAR");
+  assert.equal(await evaluate(`${button(".quick-card-confirmation", "Confirm Swap")}.disabled`), true);
+  assert.match(await evaluate(`${element(".quick-card-issues")}.textContent`), /H1 → H10: PAR is unavailable/);
+  await press(".quick-card-confirmation", "Cancel");
+
+  const gading = catalog.find(({ name }) => name.includes("Gading Raya"));
+  assert.ok(gading?.pars);
+  assert.notDeepEqual(gading.pars.slice(0, 9), gading.pars.slice(9));
+  const workflow = { ...state(2, secondCourse), name: "Gading Raya Scoring Workflow", scoringSystem: "system36" };
+  workflow.rounds[0].courseId = gading.id;
+  workflow.tournamentScores[1][1].scores = gading.pars.map((par) => par + 2);
+  workflow.tournamentScores[2].forEach((player) => { player.scores = [...secondCourse.pars]; });
+  const expectedCard = gading.pars.map((par, hole) => par + (hole === 2 || hole >= 9 ? 0 : 1));
+  expectedCard[1] = 6;
+  const jackpotFinals = [0, 9].map((start) => expectedCard.slice(start, start + 9).reduce((sum, score, offset) => {
+    const hole = start + offset;
+    return sum + (hole === 4 || hole === 17 ? gading.pars[hole] : score);
+  }, 0));
+  const entrant = workflow.tournamentScores[1][0];
+  entrant.jackpotTargetFront = jackpotFinals[0];
+  entrant.jackpotTargetBack = jackpotFinals[1];
+  await restore(workflow);
+  await press(".score-heading-actions", "← Edit tournament");
+  await press('[aria-label="Jackpot / Blind Hole"]', "Yes");
+  assert.equal(await evaluate(`${element('[aria-label="Number of OUT Blind Holes"]')}.value`), "2");
+  assert.equal(await evaluate(`${button(".blind-hole-picker", "Lock Blind Holes")}.disabled`), true);
+  await field('[aria-label="Number of OUT Blind Holes"]', "1");
+  await field('[aria-label="Number of IN Blind Holes"]', "1");
+  await click('[aria-label="Select hole 5"]');
+  await click('[aria-label="Select hole 18"]');
+  for (const [width, height] of [[360, 800], [390, 844], [844, 390], [820, 1180], [1180, 820], [1440, 900]]) {
+    await resize(width, height, width !== 1440);
+    await assertNoPageOverflow("Blind Hole setup at " + width);
+    assert.ok(await evaluate('[...document.querySelectorAll(".blind-hole-grid button")].every(b => b.getBoundingClientRect().right <= innerWidth && b.textContent.trim())'));
+    if (width !== 1440) assert.deepEqual((await visibleFonts()).filter(([, size]) => size < 16), []);
+  }
+  await resize(390, 844);
+  await wait('!document.querySelector(".welcome-splash")');
+  await evaluate('document.querySelector(".blind-hole-picker").scrollIntoView({ block: "center" })');
+  await snapshot("workflow-blind-setup");
+  await press(".blind-hole-picker", "Lock Blind Holes");
+  assert.match(await evaluate('document.querySelector(".blind-hole-picker").textContent'), /Locked · OUT 1 · IN 1/);
+  assert.equal(await evaluate('document.querySelector(".blind-hole-grid")'), null);
+  await press(".setup-step", "Continue to Score Entry →");
+  await wait('document.querySelector(".quick-roster-player")');
+  await open();
+  const controls = card + " .quick-score-controls";
+  await press(controls, "Golf Terms");
+  await scoring("BOGEY");
+  await press(controls, "Strokes");
+  assert.equal(await activeHole(), 2);
+  await scoring("6");
+  await press(controls, "To Par");
+  assert.equal(await activeHole(), 3);
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll(${literal(keypad + " button")})].map(b => b.textContent)`),
+    ["-2", "-1", "0", "1", "2", "3", "4", "5", "MORE"]);
+  await snapshot("workflow-to-par");
+  for (let hole = 2; hole < 18; hole++) await scoring(String(expectedCard[hole] - gading.pars[hole]));
+  const storedCard = `${saved}.tournamentScores[1][0].scores`;
+  const cardSaved = (expected) => wait(`JSON.stringify(${storedCard}) === ${literal(JSON.stringify(expected))} && ${element(card + " .autosave-status.saved")}`);
+  await cardSaved(expectedCard);
+  assert.match(await evaluate(`${element(card + " .quick-score-summary")}.textContent`), /18\/18 completed/);
+  const menu = '[aria-label="Scorecard actions"]';
+  const confirmation = ".quick-card-confirmation[open]";
+  const swap = async () => { await click(menu); await click(".quick-card-actions-panel button:first-child"); };
+  const clear = async () => { await click(menu); await press(".quick-card-actions-panel", "Clear All Scores"); };
+  const undoCard = () => press(card + " footer", "Undo");
+  await swap();
+  assert.equal(await evaluate(`${button(confirmation, "Actual Strokes")}.getAttribute("aria-pressed")`), "true");
+  for (const [name, width, height] of [
+    ["iphone-portrait", 390, 844], ["iphone-landscape", 844, 390], ["ipad-portrait", 820, 1180],
+    ["ipad-landscape", 1180, 820], ["android", 360, 800], ["desktop", 1440, 900],
+  ]) {
+    await resize(width, height, width !== 1440);
+    assert.ok(await evaluate(`[${element(confirmation)}, ${element(controls + " .quick-segmented")}].every(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight && rect.top >= 0 && el.scrollWidth <= el.clientWidth;
+    })`), "Score selector and swap fit " + name);
+    assert.ok(await evaluate(`${element(confirmation + " .quick-card-confirmation-actions")}.getBoundingClientRect().bottom
+      <= ${element(confirmation)}.getBoundingClientRect().bottom`), "Confirmation actions are visible on " + name);
+    await snapshot("workflow-swap-" + name);
+  }
+  await resize(390, 844);
+  await press(confirmation, "Cancel");
+  assert.deepEqual(await evaluate(storedCard), expectedCard);
+  await swap();
+  await press(confirmation, "Confirm Swap");
+  const actualSwap = [...expectedCard.slice(9), ...expectedCard.slice(0, 9)];
+  await cardSaved(actualSwap);
+  assert.equal(await evaluate(`${element(card + " .quick-score-summary dl div:last-child dd")}.textContent`), String(expectedCard.reduce((sum, score) => sum + score, 0)));
+  await undoCard();
+  await cardSaved(expectedCard);
+  await swap();
+  await press(confirmation, "Relative to PAR");
+  const relativeSwap = gading.pars.map((par, hole) => {
+    const source = (hole + 9) % 18;
+    return par + expectedCard[source] - gading.pars[source];
+  });
+  assert.notDeepEqual(relativeSwap, actualSwap);
+  await press(confirmation, "Confirm Swap");
+  await cardSaved(relativeSwap);
+  await undoCard();
+  await cardSaved(expectedCard);
+
+  await clear();
+  await snapshot("workflow-clear");
+  await press(confirmation, "Cancel");
+  assert.deepEqual(await evaluate(storedCard), expectedCard);
+  await clear();
+  await press(confirmation, "Clear All Scores");
+  const blank = Array(18).fill(null);
+  await cardSaved(blank);
+  assert.equal(await activeHole(), 1);
+  assert.match(await evaluate(`${element(card + " .quick-score-summary")}.textContent`), /0\/18 completed/);
+  assert.equal(await evaluate(`${button(controls, "To Par")}.getAttribute("aria-pressed")`), "true");
+  await click(menu);
+  assert.equal(await evaluate(`${button(".quick-card-actions-panel", "Clear All Scores")}.disabled`), true);
+  await click(menu);
+  await undoCard();
+  await cardSaved(expectedCard);
+  assert.equal(await activeHole(), 18);
+  assert.deepEqual(await evaluate(`${saved}.tournamentScores`), {
+    ...workflow.tournamentScores,
+    1: [{ ...entrant, scores: expectedCard }, workflow.tournamentScores[1][1]],
+  });
+  await closeCard();
+  await press(".score-view-controls", "Table View");
+  assert.deepEqual((await tableScores())[0], expectedCard);
+  await reload();
+  await wait('document.querySelector(".score-table tbody tr")');
+  assert.deepEqual((await tableScores())[0], expectedCard);
+  await press(".score-view-controls", "Quick Entry");
+  await open();
+  assert.equal(await evaluate(`${button(controls, "To Par")}.getAttribute("aria-pressed")`), "true");
+  await press(card + " footer", "Continue to Winners →");
+  assert.equal(await evaluate('document.querySelector(".jackpot-result-grid")'), null);
+  await press(".jackpot-results", "Reveal Blind Holes");
+  await press('[aria-labelledby="reveal-jackpot-title"]', "Reveal Blind Holes");
+  assert.match(await evaluate('document.querySelector(".jackpot-revealed-holes").textContent'), /H5 · H18/);
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".jackpot-result-grid table")].map(t => [...t.querySelector("tbody tr").cells].slice(2).map(td => td.textContent))'),
+    jackpotFinals.map((final) => [String(final), String(final), "0", "Leading"]));
+  await wait(`${saved}.jackpot.revealed === true`);
+  await reload();
+  await wait('document.querySelector(".jackpot-revealed-holes")?.textContent.includes("H5 · H18")');
+  console.log("Gading Raya workflow validated three modes, both swaps, Clear All, one-step Undo, saved scores and Jackpot H5/H18");
+
+  await restore({ ...workflow, name: "Bulk Edit Reload Check", tournamentScores: {
+    ...workflow.tournamentScores,
+    1: [{ ...entrant, scores: expectedCard }, workflow.tournamentScores[1][1]],
+  } });
+  await open();
+  await swap();
+  await press(confirmation, "Confirm Swap");
+  await cardSaved(actualSwap);
+  await reload();
+  await wait('document.querySelector(".quick-roster-player")');
+  await open();
+  assert.deepEqual(await evaluate(storedCard), actualSwap);
+  await clear();
+  await press(confirmation, "Clear All Scores");
+  await cardSaved(blank);
+  await reload();
+  await wait('document.querySelector(".quick-roster-player")');
+  await open();
+  assert.equal(await activeHole(), 1);
+  assert.match(await evaluate(`${element(card + " .quick-score-summary")}.textContent`), /0\/18 completed/);
+  assert.deepEqual(await evaluate(storedCard), blank);
+  console.log("Confirmed swaps and clears each survived a separate refresh");
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(consoleErrors.filter((error) => /hydration|didn't match/i.test(error)), []);
   if (process.env.QUICK_SCORE_DEV_CHECK === "1") {
